@@ -262,13 +262,9 @@ private fun Modifier.liquidGlass(
             p.glassBottom.copy(alpha = p.glassBottom.alpha * factor),
         )
     }
-    var m = this
-        .shadow(
-            elevation, shape, clip = false,
-            ambientColor = Color.Black.copy(alpha = if (p.isLight) 0.12f else 0.55f),
-            spotColor = Color.Black.copy(alpha = 0.25f),
-        )
-        .clip(shape)
+    // Avoid Modifier.shadow here: its shadow layer paints an opaque/rectangular backing behind
+    // translucent glass on Android, which shows up as an unwanted rectangle inside cards.
+    var m = this.clip(shape)
     if (hazeState != null) {
         val tintColor = if (p.isLight) Color.White else Color(0xFF1C1C1E)
         m = m.hazeEffect(state = hazeState) {
@@ -281,15 +277,6 @@ private fun Modifier.liquidGlass(
     }
     return m
         .background(Brush.verticalGradient(fillColors), shape)
-        .background(
-            Brush.verticalGradient(
-                listOf(
-                    p.glassSheen.copy(alpha = if (p.isLight) 0.18f else 0.10f),
-                    Color.Transparent,
-                ),
-            ),
-            shape,
-        )
         .border(
             1.dp,
             Brush.linearGradient(listOf(p.glassSheen, p.glassEdge, p.glassSheen)),
@@ -563,7 +550,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.10", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.11", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1249,7 +1236,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.10 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.11 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2238,7 +2225,7 @@ private fun AboutPage(vm: MainViewModel) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.10 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.11 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)
