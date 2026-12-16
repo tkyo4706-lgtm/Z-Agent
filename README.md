@@ -1,0 +1,58 @@
+# Z Code
+
+自行开发的 Android 原生应用（Kotlin + Jetpack Compose），在手机本地运行 **ZCode 引擎**（CLI 0.18.4）。界面为本项目自写，不是下载现成的手机应用。
+
+作者：**T0Kyo_** · B站主页：<https://space.bilibili.com/1508653145>
+
+## 界面与操作
+
+- 黑色磨砂玻璃风格；默认深色，可切换浅色。
+- **左侧抽屉就是对话列表**（DSH Go 式）：顶部显示来过天数和对话数、搜索、全部/置顶/运行中/归档筛选；长按或右侧 ⋯ 可置顶、重命名、归档、永久删除。
+- 抽屉最底部“设置”进入工作台：新对话、圈选问屏幕、选择模型、模型接入、插件市场、手机操控与助手、工作区文件、终端、设置。
+- 聊天页：左上对话列表菜单；标题下的模型选择做成玻璃胶囊；右上快捷面板和新对话是两个独立玻璃圆钮；输入框是悬浮玻璃，使用真实背景模糊（Haze）；输入文字和按钮浮在玻璃上层。
+- 空对话只保留一句提示，不放功能卡片。
+
+## 功能
+
+- **多提供商模型**：DeepSeek、智谱 BigModel、Z.ai、OpenAI、Anthropic、Kimi、通义千问、本地/手机 AI（OpenAI 兼容，自动扫描 11434/1234/8080/8000/5000/11435）、自定义接口。
+- **模型能力**：模型接入里可设置文本/图片/视频/PDF 输入支持、上下文大小、最大输出 token，以及 OpenAI Chat / OpenAI Responses / Anthropic Messages 协议和思考档位。
+- **模型选择**：底部弹层支持按渠道和输入类型（全部/文本/图片/视频/PDF）筛选，模型卡片显示能力、上下文和最大输出；会话内切换模型保留上下文。
+- **官方 ZCode 引擎**：随 App 打包 CLI 0.18.4，使用官方 app-server NDJSON 协议，本地运行。
+- **圈选问屏幕**：冻结当前屏幕 → 手绘圈画 → 模型看图/读屏回答；支持继续追问；有独立启动入口、快捷设置磁贴和 `ASSIST` 数字助理服务（长按电源/侧键可唤起）。
+- **历史对话**：自动保存到本机；支持搜索、置顶、重命名、归档、删除；同一运行进程内可恢复原引擎会话上下文。
+- **Token 用量**：聊天页显示上下文占比与已用 tokens；每条历史显示 tokens；设置 → Token 用量页显示本机累计、输入/输出/推理、缓存和按对话统计（数据来自引擎返回的 usage）。
+- **插件市场**：官方插件列表、安装/启用/禁用/更新/卸载；插件名称、描述和提示已中文化。
+- **手机操控**：无障碍服务 + 令牌保护的 127.0.0.1 桥 + 内置 `phone-mcp.mjs`，提供读屏、点击、滑动、输入、打开应用、截图等工具。
+- **工作区与终端**：文件浏览/编辑/新建/删除；终端随包提供 bash、node、rg、git。
+- **外观**：深/浅主题、五种强调色、思考过程显示、字号。
+
+## 目录
+
+- `app/src/main/java/com/zcode/mobile/MainActivity.kt`：Compose 主界面
+- `app/src/main/java/com/zcode/mobile/AssistantOverlay.kt`：圈选问浮层与数字助理入口
+- `app/src/main/java/com/zcode/mobile/MainViewModel.kt`：状态、会话历史、token 用量
+- `app/src/main/java/com/zcode/mobile/ConversationStore.kt`：本机对话与 token 数据存储
+- `app/src/main/java/com/zcode/mobile/ZcodeEngine.kt`：ZCode CLI 进程与 app-server 协议
+- `app/src/main/java/com/zcode/mobile/PhoneBridge.kt`：无障碍手机操控
+- `app/src/main/java/com/zcode/mobile/SettingsStore.kt`：多提供商与外观设置
+- `app/src/main/assets/engine.zip`：官方 ZCode 引擎资源 + 本地辅助脚本（51MB）
+- `app/src/main/res/drawable-nodpi/bili_avatar.png`：作者 B站头像
+
+## 构建
+
+环境：JDK 21、Android SDK Platform 35 + Build Tools 35.0.0、Gradle wrapper 8.9。
+
+```bash
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
+./gradlew :app:assembleDebug
+```
+
+需要先在 `local.properties` 写 `sdk.dir=/path/to/android-sdk`（该文件不纳入仓库）。输出：`app/build/outputs/apk/debug/app-debug.apk`。
+
+> 本仓库不提交 APK；安装包在 GitHub Releases。
+
+## 说明
+
+- 无障碍控制需用户手动在系统设置开启；密码/支付等安全页面不可读。
+- 调试包使用调试签名；APK 由本项目的 debug 构建生成。
+- 官方 ZCode 引擎、Node 运行时和第三方依赖的许可信息随安装包保留。

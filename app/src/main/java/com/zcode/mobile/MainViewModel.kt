@@ -1,0 +1,1251 @@
+package com.zcode.mobile
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+private val pluginNamesZh = mapOf(
+    "visualize" to "交互视图",
+    "node-repl-host" to "共享 Node 运行时",
+    "android-emulator" to "安卓模拟器",
+    "browser-use" to "浏览器使用",
+    "documents" to "文档",
+    "pdf" to "PDF 工具",
+    "presentations" to "演示文稿",
+    "spreadsheets" to "电子表格",
+    "image-search" to "图片搜索",
+    "ios-simulator" to "iOS 模拟器",
+    "restore-legacy-sessions" to "恢复旧版会话",
+    "plugin-creator" to "插件开发",
+    "skill-creator" to "技能开发",
+    "zcode-guide" to "ZCode 指南",
+    "design" to "设计",
+    "computer-use" to "电脑操控",
+    "zcode-site" to "ZCode 站点",
+)
+
+private val pluginDescriptionsZh = mapOf(
+    "visualize" to "在 ZCode 对话中创建交互式讲解、图表和设计预览。",
+    "node-repl-host" to "ZCode 官方能力共用的 node_repl 运行时宿主。不是面向用户的插件：不带技能，也不在市场中展示；浏览器使用和电脑操控会启用它，并贡献各自的技能、文档与运行时资源。",
+    "android-emulator" to "为 ZCode 提供 Android 开发流程与模拟器自动化。",
+    "browser-use" to "内置浏览器自动化运行时与使用指南，支持桌面内置浏览器和明确启用的 CLI 无头 CDP：打开、导航、检查页面、点击、输入、截图、录制工作区 WebM 视频，并验证网页和本地开发地址。",
+    "documents" to "DOCX 文档制作技能和 Word 查看面板，以官方 ZCode 插件发布。",
+    "pdf" to "PDF 制作技能和 PDF 查看面板，以官方 ZCode 插件发布。",
+    "presentations" to "PPTX 演示文稿制作技能和 PowerPoint 查看面板，以官方 ZCode 插件发布。",
+    "spreadsheets" to "XLSX 电子表格制作技能和 Excel 查看面板，以官方 ZCode 插件发布。",
+    "image-search" to "官方 ZCode 图片搜索 MCP 服务，用于查找插图和参考图片。",
+    "ios-simulator" to "为 ZCode 提供 iOS 开发流程与模拟器自动化。",
+    "restore-legacy-sessions" to "选择旧版 ACP 时代的 ZCode 会话并恢复到新的 ZCode 任务与会话存储中。",
+    "plugin-creator" to "通过本地开发市场、安装、试运行和更新来开发和验证 ZCode 插件。",
+    "skill-creator" to "创建、编辑并迭代本地 ZCode 技能。",
+    "zcode-guide" to "ZCode 使用与自诊断指南：教智能体和用户配置 MCP 服务、命令、技能、钩子、插件，并定位和修复各类配置问题。",
+    "design" to "面向界面、网页、应用原型和 HTML 演示稿的设计工作流，产物以工作区文件交付。",
+    "computer-use" to "电脑操控：通过鼠标、键盘和界面元素控制来自动化桌面应用。",
+    "zcode-site" to "把新项目或临时网页项目发布到 ZCode Sites，获得快速预览或分享链接，并管理站点。",
+)
+
+private fun localizedPluginName(raw: String): String = pluginNamesZh[raw] ?: raw
+
+private fun localizedPluginDescription(rawName: String, rawDescription: String): String =
+    pluginDescriptionsZh[rawName] ?: rawDescription
+
+private fun localizePluginText(text: String): String {
+    var s = text
+    s = s.replace("Missing environment variable: ", "缺少环境变量：")
+    s = s.replace("Plugin not found", "插件不存在")
+    s = s.replace("Plugin is not installed", "插件尚未安装")
+    s = s.replace("Unknown marketplace", "未知市场")
+    s = s.replace("not installed", "尚未安装")
+    s = s.replace("already installed", "已经安装")
+    s = s.replace("already enabled", "已经启用")
+    s = s.replace("already disabled", "已经禁用")
+    return s
+}
+
+enum class AppPage {
+    ONBOARDING, CHAT, FILES, TERMINAL, PLUGINS, PHONE, SETTINGS,
+    MODELS, PROVIDER_EDIT, CHAT_SETTINGS, APPEARANCE, ABOUT, HISTORY, WORKBENCH, USAGE,
+}
+
+data class UiMessage(
+    val id: Long,
+    val role: String,
+    val text: String = "",
+    val reasoning: String = "",
+    val status: String? = null,
+    val isError: Boolean = false,
+)
+
+data class FileItem(val name: String, val isDir: Boolean, val path: String)
+
+data class LocalEndpoint(val baseUrl: String, val models: List<String>)
+
+data class PluginInfo(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val enabled: Boolean,
+    val installed: Boolean,
+    val marketplace: String,
+    val source: String,
+    val skills: Int,
+    val mcp: Int,
+)
+
+private data class ProviderTestOutcome(val message: String, val models: List<String>)
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = SettingsStore(app)
+    private val engine = ZcodeEngine(app)
+    private var nextMsgId = 1L
+    private var currentAssistantId: Long? = null
+
+    var settings by mutableStateOf(store.load()); private set
+    val messages = mutableStateListOf<UiMessage>()
+    var running by mutableStateOf(false); private set
+    var engineReady by mutableStateOf(false); private set
+    var engineStatus by mutableStateOf("未启动"); private set
+    var showSettings by mutableStateOf(false)
+    var starting by mutableStateOf(false); private set
+
+    var page by mutableStateOf(AppPage.CHAT); private set
+    private val backStack = mutableStateListOf<AppPage>()
+    var editingProviderId by mutableStateOf<String?>(null); private set
+    var voiceRequestId by mutableStateOf(0); private set
+    var assistantVoicePending by mutableStateOf(false); private set
+    var modelPickerRequest by mutableStateOf(0); private set
+    private var voiceHandledId = 0
+
+    private val conversationStore = ConversationStore(app)
+    private val conversations = mutableListOf<Conversation>()
+    var history by mutableStateOf(listOf<ConversationSummary>()); private set
+    var activeConversationId by mutableStateOf<String?>(null); private set
+    private var activeConversation: Conversation? = null
+    private var pendingContextRestore = false
+
+    var terminalOutput by mutableStateOf(""); private set
+    var terminalRunning by mutableStateOf(false); private set
+
+    var currentDir by mutableStateOf(""); private set
+    var files by mutableStateOf(listOf<FileItem>()); private set
+
+    // provider debugging
+    var testingProvider by mutableStateOf(false); private set
+    var testResult by mutableStateOf(""); private set
+    var testModels by mutableStateOf(listOf<String>()); private set
+    var localEndpoints by mutableStateOf(listOf<LocalEndpoint>()); private set
+    var scanningLocal by mutableStateOf(false); private set
+
+    // plugins
+    var installedPlugins by mutableStateOf(listOf<PluginInfo>()); private set
+    var marketplacePlugins by mutableStateOf(listOf<PluginInfo>()); private set
+    var pluginsLoading by mutableStateOf(false); private set
+    var pluginsLoaded by mutableStateOf(false); private set
+    var pluginNotice by mutableStateOf(""); private set
+
+    // phone control
+    var accessibilityEnabled by mutableStateOf(false); private set
+    var phoneBridgeRunning by mutableStateOf(false); private set
+    var phoneBusy by mutableStateOf(false); private set
+    var phoneDump by mutableStateOf(""); private set
+    var phoneNotice by mutableStateOf(""); private set
+
+    val workspaceDir: File get() = engine.workspaceDir
+
+    private val listener = object : ZcodeEngine.Listener {
+        override fun onNotification(method: String, params: JSONObject) {
+            handleNotification(method, params)
+        }
+
+        override fun onEngineExit(code: Int) {
+            engineReady = false
+            running = false
+            starting = false
+            engineStatus = "引擎已退出 ($code)"
+            updateAssistant { it.copy(status = null) }
+            activeConversation?.engineSessionId = null
+            if (messages.isNotEmpty()) pendingContextRestore = true
+            val tail = engine.readLogTail(2000)
+            if (tail.isNotBlank()) {
+                messages.add(UiMessage(nextMsgId++, "system", text = "引擎退出日志：\n$tail", isError = true))
+            }
+        }
+    }
+
+    init {
+        conversations.addAll(conversationStore.load())
+        refreshHistory()
+        loadFiles("")
+        val bridgeFile = PhoneBridge.ensureStarted(app)
+        refreshPhoneState()
+        if (bridgeFile.exists()) engineStatus = "引擎未启动"
+        if (settings.apiKey.isBlank()) {
+            engineStatus = "请先配置模型"
+            page = AppPage.ONBOARDING
+        } else {
+            startEngine()
+        }
+    }
+
+    private fun handleNotification(method: String, params: JSONObject) {
+        val eventSession = params.optString("sessionId")
+        if ((method == "session/event" || method == "state.updated" ||
+                method == "v4/telemetry/event" || method == "session/lifecycle/changed") &&
+            eventSession.isNotBlank() && engine.sessionId != null && eventSession != engine.sessionId
+        ) return
+        when (method) {
+            "session/event" -> {
+                val type = params.optString("type")
+                val payload = params.optJSONObject("payload") ?: JSONObject()
+                when (type) {
+                    "model.streaming" -> {
+                        val kind = payload.optString("kind")
+                        val delta = payload.optString("delta")
+                        if (delta.isEmpty()) return
+                        when (kind) {
+                            "text_delta" -> updateAssistant { it.copy(text = it.text + delta, status = "正在回复…") }
+                            "reasoning_delta" -> updateAssistant { it.copy(reasoning = it.reasoning + delta, status = "正在思考…") }
+                        }
+                    }
+                    "turn.started" -> {
+                        running = true
+                        updateAssistant { if (it.text.isEmpty() && it.reasoning.isEmpty()) it.copy(status = "正在思考…") else it }
+                    }
+                    "tool.updated", "tool.started", "tool.completed" -> {
+                        updateAssistant { it.copy(status = "正在使用工具…") }
+                    }
+                    "turn.completed" -> {
+                        val response = payload.optString("response")
+                        updateAssistant { m ->
+                            m.copy(
+                                text = if (response.isNotEmpty()) response else m.text,
+                                status = null,
+                            )
+                        }
+                        recordTurnUsage(payload)
+                        running = false
+                        saveActiveConversation()
+                    }
+                    "turn.failed" -> {
+                        val msg = payload.optString("message").ifBlank { payload.optString("error") }
+                            .ifBlank { "本轮执行失败" }
+                        failTurn(msg)
+                    }
+                }
+            }
+            "state.updated" -> {
+                when (params.optString("reason")) {
+                    "prompt_started" -> running = true
+                    "prompt_completed" -> {
+                        updateAssistant { it.copy(status = null) }
+                        running = false
+                        saveActiveConversation()
+                    }
+                    "prompt_failed" -> {
+                        val patch = params.optJSONObject("patch")
+                        val msg = patch?.optString("error")?.ifBlank { null } ?: "本轮执行失败"
+                        failTurn(msg)
+                    }
+                }
+            }
+            "v4/telemetry/event" -> {
+                when (params.optString("kind")) {
+                    "turn.started" -> running = true
+                    "turn.terminal" -> {
+                        if (params.optString("status") == "failed") {
+                            val msg = params.optString("errorMessage").ifBlank { params.optString("errorCode") }
+                            failTurn(msg.ifBlank { "模型请求失败" })
+                        } else {
+                            updateAssistant { it.copy(status = null) }
+                            running = false
+                            saveActiveConversation()
+                        }
+                    }
+                }
+            }
+            "session/lifecycle/changed" -> {
+                if (running) {
+                    val err = params.optJSONObject("lastError")
+                    val msg = err?.optString("message").orEmpty()
+                    if (msg.isNotBlank()) failTurn(msg)
+                }
+            }
+            "computer-use/operation-event", "startup/storageState", "process/resourceSample", "process/mcpTelemetry" -> Unit
+        }
+    }
+
+    private fun updateAssistant(transform: (UiMessage) -> UiMessage) {
+        val id = currentAssistantId ?: return
+        val idx = messages.indexOfFirst { it.id == id }
+        if (idx >= 0) messages[idx] = transform(messages[idx])
+    }
+
+    private fun failTurn(message: String) {
+        updateAssistant { m ->
+            val base = if (m.text.isBlank()) message else m.text + "\n\n[失败] " + message
+            m.copy(text = base, status = null, isError = true)
+        }
+        running = false
+        saveActiveConversation()
+    }
+
+    fun requestModelPicker() {
+        modelPickerRequest++
+    }
+
+    private fun addSystem(text: String) {
+        messages.add(UiMessage(nextMsgId++, "system", text = text, isError = true))
+    }
+
+    private fun titleFromMessage(text: String): String {
+        val clean = text.trim().replace(Regex("\\s+"), " ")
+        if (clean.isBlank()) return "新对话"
+        return if (clean.length > 28) clean.take(28) + "…" else clean
+    }
+
+    private fun ensureActiveConversation(): Conversation {
+        activeConversation?.let {
+            if (it.engineSessionId == null) it.engineSessionId = engine.sessionId
+            return it
+        }
+        val now = System.currentTimeMillis()
+        val conv = Conversation(UUID.randomUUID().toString(), "", now, now)
+        conv.engineSessionId = engine.sessionId
+        conversations.add(conv)
+        activeConversation = conv
+        activeConversationId = conv.id
+        return conv
+    }
+
+    private fun syncActiveConversation() {
+        val conv = activeConversation ?: return
+        conv.messages.clear()
+        for (m in messages) {
+            if (m.role == "assistant" && m.text.isBlank() && m.reasoning.isBlank()) continue
+            conv.messages.add(StoredMessage(m.role, m.text, m.reasoning, m.isError))
+        }
+        conv.updatedAt = System.currentTimeMillis()
+        if (conv.title.isBlank()) messages.firstOrNull { it.role == "user" }?.let { conv.title = titleFromMessage(it.text) }
+        if (conv.engineSessionId == null) conv.engineSessionId = engine.sessionId
+    }
+
+    private fun recordTurnUsage(payload: JSONObject) {
+        val usage = payload.optJSONObject("usage") ?: return
+        val conv = activeConversation ?: return
+        val input = usage.optLong("inputTokens", 0L).coerceAtLeast(0L)
+        val output = usage.optLong("outputTokens", 0L).coerceAtLeast(0L)
+        val reasoning = usage.optLong("reasoningTokens", 0L).coerceAtLeast(0L)
+        val cacheRead = usage.optLong("cacheReadTokens", 0L).coerceAtLeast(0L)
+        val cacheWrite = usage.optLong("cacheWriteTokens", 0L).coerceAtLeast(0L)
+        val total = usage.optLong("totalTokens", 0L).let { if (it > 0L) it else input + output + reasoning }
+        if (total <= 0L && input <= 0L && output <= 0L) return
+        conv.totalTokens += total
+        conv.inputTokens += input
+        conv.outputTokens += output
+        conv.reasoningTokens += reasoning
+        conv.cacheReadTokens += cacheRead
+        conv.cacheWriteTokens += cacheWrite
+        // Context occupancy is best represented by the last request's input size.
+        if (input > 0L) conv.contextTokens = input
+        conv.updatedAt = System.currentTimeMillis()
+    }
+
+    private fun refreshHistory() {
+        history = conversations.sortedWith(
+            compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAt },
+        ).map { c ->
+            val preview = c.messages.lastOrNull { it.role != "system" && it.text.isNotBlank() }?.text
+                ?.replace(Regex("\\s+"), " ")?.take(80) ?: "还没有消息"
+            ConversationSummary(
+                id = c.id,
+                title = c.title.ifBlank { "新对话" },
+                preview = preview,
+                updatedAt = c.updatedAt,
+                messageCount = c.messages.size,
+                isActive = c.id == activeConversationId,
+                pinned = c.pinned,
+                archived = c.archived,
+                totalTokens = c.totalTokens,
+                inputTokens = c.inputTokens,
+                outputTokens = c.outputTokens,
+                reasoningTokens = c.reasoningTokens,
+                cacheReadTokens = c.cacheReadTokens,
+                cacheWriteTokens = c.cacheWriteTokens,
+                contextTokens = c.contextTokens,
+            )
+        }
+    }
+
+    private fun snapshotConversations(): List<Conversation> = conversations.map { c ->
+        Conversation(
+            c.id, c.title, c.createdAt, c.updatedAt, c.messages.map { it.copy() }.toMutableList(),
+            pinned = c.pinned, archived = c.archived,
+            totalTokens = c.totalTokens, inputTokens = c.inputTokens, outputTokens = c.outputTokens,
+            reasoningTokens = c.reasoningTokens, cacheReadTokens = c.cacheReadTokens,
+            cacheWriteTokens = c.cacheWriteTokens, contextTokens = c.contextTokens,
+        )
+    }
+
+    private fun persistConversations() {
+        val snapshot = snapshotConversations()
+        viewModelScope.launch(Dispatchers.IO) { runCatching { conversationStore.save(snapshot) } }
+    }
+
+    private fun saveActiveConversation() {
+        syncActiveConversation()
+        refreshHistory()
+        persistConversations()
+    }
+
+    private fun buildRestoreContent(question: String): String {
+        val lines = messages.dropLast(1).filter { it.role == "user" || it.role == "assistant" }.takeLast(24).mapNotNull { m ->
+            val text = m.text.trim()
+            if (text.isBlank()) null else (if (m.role == "user") "用户：" else "助手：") + text.take(1200)
+        }
+        if (lines.isEmpty()) return question
+        return "我们之前在本机有过一段对话。请把它当作上下文继续，不要复述或总结这段历史，直接回应用户最新的消息。\n\n" +
+            "=== 之前的对话 ===\n" + lines.joinToString("\n") + "\n=== 之前对话结束 ===\n\n用户的新消息：\n" + question
+    }
+
+    fun startEngine() {
+        if (starting) return
+        val s = settings
+        if (s.active.apiKey.isBlank() || s.model.isBlank() || s.baseUrl.isBlank()) {
+            engineStatus = "请先配置模型与 API Key"
+            if (page != AppPage.ONBOARDING && page != AppPage.PROVIDER_EDIT) page = AppPage.MODELS
+            return
+        }
+        starting = true
+        engineReady = false
+        running = false
+        conversations.forEach { it.engineSessionId = null }
+        engineStatus = "正在启动 ZCode 引擎…"
+        viewModelScope.launch {
+            try {
+                val newSession = withContext(Dispatchers.IO) {
+                    engine.cleanupLegacyTranslatePlugin()
+                    engine.start(s, listener)
+                    engine.createSession(s)
+                    engine.sessionId
+                }
+                val conv = activeConversation
+                if (conv != null) {
+                    conv.engineSessionId = newSession
+                    if (messages.isNotEmpty()) pendingContextRestore = true
+                }
+                engineStatus = "就绪 · ${s.active.name} · ${s.model}"
+                engineReady = true
+            } catch (e: Exception) {
+                engineStatus = "启动失败：${e.message}"
+                engineReady = false
+                addSystem("引擎启动失败：${e.message}\n\n" + engine.readLogTail(1500))
+            } finally {
+                starting = false
+            }
+        }
+    }
+
+    private fun detachConversationForRestart() {
+        saveActiveConversation()
+        activeConversation?.engineSessionId = engine.sessionId
+        activeConversation = null
+        activeConversationId = null
+        pendingContextRestore = false
+        messages.clear()
+        currentAssistantId = null
+        running = false
+        conversations.forEach { it.engineSessionId = null }
+        refreshHistory()
+    }
+
+    fun restartEngine() {
+        detachConversationForRestart()
+        engineReady = false
+        startEngine()
+    }
+
+    fun saveSettings(newSettings: AppSettings) {
+        store.save(newSettings)
+        settings = newSettings
+        showSettings = false
+        testResult = ""
+        testModels = emptyList()
+        detachConversationForRestart()
+        engineReady = false
+        startEngine()
+    }
+
+    fun setPhoneControl(enabled: Boolean) {
+        settings = settings.copy(phoneControl = enabled)
+        store.save(settings)
+        phoneNotice = if (enabled) "已启用。点“新对话”或“重启引擎”后，模型会收到手机操控工具。" else "已关闭。点“新对话”或“重启引擎”后，模型不再收到手机操控工具。"
+    }
+
+    // ---------- navigation ----------
+
+    fun go(target: AppPage) {
+        if (target == page) return
+        backStack.add(page)
+        page = target
+    }
+
+    fun back() {
+        page = if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) else AppPage.CHAT
+    }
+
+    fun resetToChat() {
+        backStack.clear()
+        page = AppPage.CHAT
+    }
+
+    fun onAssistantIntent(voice: Boolean) {
+        backStack.clear()
+        page = AppPage.CHAT
+        assistantVoicePending = voice
+        voiceRequestId++
+    }
+
+    fun claimVoiceLaunch(): Boolean {
+        if (voiceHandledId >= voiceRequestId) return false
+        voiceHandledId = voiceRequestId
+        return true
+    }
+
+    fun consumeAssistantVoice(): Boolean {
+        val value = assistantVoicePending
+        assistantVoicePending = false
+        return value
+    }
+
+    fun openProviderEdit(id: String) {
+        editingProviderId = id
+        clearProviderTest()
+        go(AppPage.PROVIDER_EDIT)
+    }
+
+    fun addCustomProvider() {
+        val id = "custom-" + System.currentTimeMillis()
+        val profile = ProviderProfile(
+            id = id, name = "自定义提供商", apiType = "openai-chat-completions",
+            baseUrl = "", apiKey = "", model = "",
+            reasoning = "disabled", reasoningOptions = listOf("disabled", "enabled"),
+            models = emptyList(), mode = "yolo",
+        )
+        settings = settings.copy(profiles = settings.profiles + profile)
+        store.save(settings)
+        editingProviderId = id
+        clearProviderTest()
+        go(AppPage.PROVIDER_EDIT)
+    }
+
+    fun useProvider(id: String) {
+        val profile = settings.profiles.firstOrNull { it.id == id } ?: return
+        if (profile.apiKey.isBlank()) {
+            openProviderEdit(id)
+            return
+        }
+        settings = settings.copy(activeId = id)
+        store.save(settings)
+        messages.clear()
+        currentAssistantId = null
+        running = false
+        engineReady = false
+        resetToChat()
+        startEngine()
+    }
+
+    fun saveProvider(profile: ProviderProfile, activate: Boolean) {
+        val updated = settings.update(profile)
+        if (activate) {
+            if (profile.apiKey.isBlank() || profile.baseUrl.isBlank() || profile.model.isBlank()) return
+            settings = updated.copy(activeId = profile.id)
+            store.save(settings)
+            clearProviderTest()
+            detachConversationForRestart()
+            engineReady = false
+            resetToChat()
+            startEngine()
+        } else {
+            settings = updated
+            store.save(settings)
+        }
+    }
+
+    fun deleteProvider(id: String) {
+        if (SettingsStore.defaults().any { it.id == id }) return
+        val remaining = settings.profiles.filter { it.id != id }
+        if (remaining.isEmpty()) return
+        val wasActive = settings.activeId == id
+        val active = if (wasActive) remaining.first().id else settings.activeId
+        settings = settings.copy(profiles = remaining, activeId = active)
+        store.save(settings)
+        editingProviderId = null
+        backStack.clear()
+        page = AppPage.MODELS
+        if (wasActive) {
+            restartEngine()
+        }
+    }
+
+    fun setChatPrefs(showReasoning: Boolean = settings.showReasoning, fontScale: Float = settings.fontScale) {
+        settings = settings.copy(showReasoning = showReasoning, fontScale = fontScale)
+        store.save(settings)
+    }
+
+    fun setAppearance(themeMode: String = settings.themeMode, accent: String = settings.accent) {
+        settings = settings.copy(themeMode = themeMode, accent = accent)
+        store.save(settings)
+    }
+
+    fun selectModel(providerId: String, modelId: String) {
+        if (running) {
+            addSystem("当前正在执行任务，请先停止再切换模型。")
+            return
+        }
+        val profile = settings.profiles.firstOrNull { it.id == providerId } ?: return
+        if (profile.apiKey.isBlank()) {
+            editingProviderId = providerId
+            clearProviderTest()
+            go(AppPage.PROVIDER_EDIT)
+            return
+        }
+        settings = settings.copy(activeId = providerId).update(profile.copy(model = modelId))
+        store.save(settings)
+        val updatedProfile = settings.profiles.first { it.id == providerId }
+        engineStatus = "正在切换模型…"
+        if (engineReady) {
+            viewModelScope.launch {
+                val res = runCatching {
+                    withContext(Dispatchers.IO) {
+                        engine.switchModel(updatedProfile, modelId)
+                        engine.setMode(updatedProfile.mode)
+                    }
+                }
+                if (res.isSuccess) {
+                    engineStatus = "就绪 · ${updatedProfile.name} · $modelId"
+                } else {
+                    addSystem("切换模型失败：${res.exceptionOrNull()?.message ?: "未知错误"}，正在重启引擎。")
+                    engineReady = false
+                    running = false
+                    startEngine()
+                }
+            }
+        } else if (!starting) {
+            startEngine()
+        }
+    }
+
+    fun selectReasoning(level: String) {
+        if (running) return
+        val p = settings.active
+        if (level !in p.reasoningOptions) return
+        settings = settings.update(p.copy(reasoning = level))
+        store.save(settings)
+        if (engineReady) {
+            viewModelScope.launch {
+                runCatching { withContext(Dispatchers.IO) { engine.setThoughtLevel(level) } }
+                    .onFailure { addSystem("切换思考档位失败：${it.message}") }
+            }
+        }
+    }
+
+    fun setMode(mode: String) {
+        val p = settings.active
+        settings = settings.update(p.copy(mode = mode))
+        store.save(settings)
+        if (engineReady) {
+            viewModelScope.launch {
+                runCatching { withContext(Dispatchers.IO) { engine.setMode(mode) } }
+                    .onFailure { addSystem("切换运行模式失败：${it.message}") }
+            }
+        }
+    }
+
+    fun cycleMode() {
+        val modes = listOf("yolo", "build", "edit", "plan")
+        val idx = modes.indexOf(settings.active.mode)
+        setMode(modes[(idx + 1) % modes.size])
+    }
+
+    // ---------- provider testing ----------
+
+    fun clearProviderTest() {
+        testResult = ""
+        testModels = emptyList()
+    }
+
+    fun testProvider(profile: ProviderProfile) {
+        if (testingProvider) return
+        testingProvider = true
+        testResult = "正在连接 ${profile.baseUrl} …"
+        testModels = emptyList()
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) { runCatching { probeProvider(profile) }.getOrElse {
+                ProviderTestOutcome("测试异常：${it.message ?: it.javaClass.simpleName}", emptyList())
+            } }
+            testResult = outcome.message
+            testModels = outcome.models
+            testingProvider = false
+        }
+    }
+
+    fun scanLocalAi() {
+        if (scanningLocal) return
+        scanningLocal = true
+        localEndpoints = emptyList()
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                val ports = listOf(11434, 1234, 8080, 8000, 5000, 11435)
+                ports.mapNotNull { port ->
+                    val base = "http://127.0.0.1:$port/v1"
+                    runCatching {
+                        val conn = URL("$base/models").openConnection() as HttpURLConnection
+                        conn.connectTimeout = 1200
+                        conn.readTimeout = 2200
+                        conn.requestMethod = "GET"
+                        conn.setRequestProperty("Accept", "application/json")
+                        val code = conn.responseCode
+                        if (code in 200..299) {
+                            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            val models = parseModelIds(body)
+                            if (models.isNotEmpty()) LocalEndpoint(base, models) else null
+                        } else null
+                    }.getOrNull()
+                }
+            }
+            localEndpoints = found
+            testResult = if (found.isEmpty()) "没有在常见本地端口发现 OpenAI 兼容服务（11434 / 1234 / 8080 / 8000 / 5000 / 11435）。" else "发现 ${found.size} 个本机 AI 服务，点下面的地址填入。"
+            scanningLocal = false
+        }
+    }
+
+    private fun probeProvider(profile: ProviderProfile): ProviderTestOutcome {
+        val base = profile.baseUrl.trim().trimEnd('/')
+        if (base.isEmpty()) return ProviderTestOutcome("接口地址为空", emptyList())
+        val anthropic = profile.apiType == "anthropic-messages"
+        val modelsUrl = if (anthropic) {
+            if (base.endsWith("/v1")) "$base/models" else "$base/v1/models"
+        } else "$base/models"
+        var connection: HttpURLConnection? = null
+        var modelsError = ""
+        try {
+            val conn = URL(modelsUrl).openConnection() as HttpURLConnection
+            connection = conn
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 12_000
+            conn.readTimeout = 18_000
+            conn.setRequestProperty("Accept", "application/json")
+            if (anthropic) {
+                conn.setRequestProperty("x-api-key", profile.apiKey)
+                conn.setRequestProperty("anthropic-version", "2023-06-01")
+            } else {
+                conn.setRequestProperty("Authorization", "Bearer ${profile.apiKey}")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code in 200..299) {
+                val models = parseModelIds(body)
+                val list = if (models.isEmpty()) "接口可达，但响应里没有模型列表。可以直接保存后试聊。" else
+                    "可用模型（${models.size}）：" + models.take(30).joinToString("，") + if (models.size > 30) " …" else ""
+                val warning = if (profile.apiType == "anthropic-messages") "\n注意：该接口使用 Anthropic Messages 协议。" else ""
+                return ProviderTestOutcome("HTTP 200 · $modelsUrl\n$list$warning", models.take(80))
+            }
+            modelsError = "HTTP $code · $modelsUrl\n${extractErrorMessage(body).ifBlank { "没有模型列表接口" }}"
+        } catch (e: Exception) {
+            modelsError = "模型列表不可用：${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            connection?.disconnect()
+        }
+        // Some providers (e.g. DeepSeek's Anthropic-compatible endpoint) have no /models;
+        // verify with a tiny real request instead.
+        val chat = probeMinimalRequest(profile, base)
+        if (chat == null) return ProviderTestOutcome("连接失败：\n$modelsError", emptyList())
+        return ProviderTestOutcome(chat, emptyList())
+    }
+
+    private fun extractErrorMessage(body: String): String = runCatching {
+        val j = JSONObject(body)
+        val e = j.optJSONObject("error")
+        e?.optString("message")?.ifBlank { null } ?: j.optString("message").ifBlank { null }
+    }.getOrNull() ?: body.take(300)
+
+    private fun probeMinimalRequest(profile: ProviderProfile, base: String): String? {
+        val anthropic = profile.apiType == "anthropic-messages"
+        val url: String
+        val body = JSONObject()
+        val headers = linkedMapOf<String, String>()
+        when {
+            anthropic -> {
+                url = if (base.endsWith("/v1")) "$base/messages" else "$base/v1/messages"
+                headers["x-api-key"] = profile.apiKey
+                headers["anthropic-version"] = "2023-06-01"
+                body.put("model", profile.model)
+                body.put("max_tokens", 1)
+                body.put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "ping")))
+            }
+            profile.apiType == "openai-responses" -> {
+                url = "$base/responses"
+                headers["Authorization"] = "Bearer ${profile.apiKey}"
+                body.put("model", profile.model)
+                body.put("input", "ping")
+                body.put("max_output_tokens", 8)
+            }
+            else -> {
+                url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+                headers["Authorization"] = "Bearer ${profile.apiKey}"
+                body.put("model", profile.model)
+                body.put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", "ping")))
+                body.put("max_tokens", 1)
+                body.put("stream", false)
+            }
+        }
+        var connection: HttpURLConnection? = null
+        return try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            connection = conn
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 12_000
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseBody = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            if (code in 200..299) {
+                "HTTP $code · 对话接口可用（$url）\n模型列表接口不可用，已改用最小请求验证。"
+            } else {
+                "HTTP $code · $url\n${extractErrorMessage(responseBody).ifBlank { "请求被拒绝" }}"
+            }
+        } catch (e: Exception) {
+            "连接失败：${e.message ?: e.javaClass.simpleName}（$url）"
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun parseModelIds(body: String): List<String> {
+        val out = LinkedHashSet<String>()
+        runCatching {
+            val root = JSONObject(body)
+            listOf("data", "models").forEach { key ->
+                val arr = root.optJSONArray(key)
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optJSONObject(i)?.optString("id")?.ifBlank { null }
+                            ?: arr.optJSONObject(i)?.optString("name")?.ifBlank { null }
+                            ?: arr.optString(i).ifBlank { null }
+                        if (id != null) out.add(id)
+                    }
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    // ---------- chat ----------
+
+    fun send(text: String) {
+        val content = text.trim()
+        if (content.isEmpty() || !engineReady || running) return
+        val conv = ensureActiveConversation()
+        if (conv.title.isBlank()) conv.title = titleFromMessage(content)
+        messages.add(UiMessage(nextMsgId++, "user", text = content))
+        val engineContent = if (pendingContextRestore) {
+            pendingContextRestore = false
+            buildRestoreContent(content)
+        } else content
+        val aid = nextMsgId++
+        currentAssistantId = aid
+        messages.add(UiMessage(aid, "assistant", status = "正在思考…"))
+        running = true
+        saveActiveConversation()
+        viewModelScope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) { engine.sendMessage(engineContent) }
+                if (response.has("error")) {
+                    val msg = response.optJSONObject("error")?.optString("message") ?: "引擎拒绝了请求"
+                    failTurn(msg)
+                } else {
+                    val accepted = response.optJSONObject("result")?.optBoolean("accepted") ?: false
+                    if (!accepted) failTurn("引擎未接受这条消息")
+                }
+            } catch (e: Exception) {
+                failTurn("发送失败：${e.message}")
+            }
+        }
+    }
+
+    fun stopTurn() {
+        if (!running) return
+        running = false
+        updateAssistant { it.copy(status = "已停止") }
+        saveActiveConversation()
+        viewModelScope.launch { withContext(Dispatchers.IO) { engine.stopTurn() } }
+    }
+
+    fun newChat() {
+        saveActiveConversation()
+        activeConversation?.engineSessionId = engine.sessionId
+        activeConversation = null
+        activeConversationId = null
+        pendingContextRestore = false
+        messages.clear()
+        currentAssistantId = null
+        running = false
+        refreshHistory()
+        engineStatus = "正在新建会话…"
+        engineReady = false
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { engine.createSession(settings) }
+                engineReady = true
+                engineStatus = "就绪 · ${settings.active.name} · ${settings.model}"
+            } catch (e: Exception) {
+                addSystem("新建会话失败：${e.message}")
+                startEngine()
+            }
+        }
+    }
+
+    fun openConversation(id: String) {
+        if (running) return
+        val conv = conversations.firstOrNull { it.id == id } ?: return
+        if (conv.archived) {
+            conv.archived = false
+            refreshHistory()
+            persistConversations()
+        }
+        if (conv.id == activeConversationId) {
+            resetToChat()
+            return
+        }
+        saveActiveConversation()
+        activeConversation?.engineSessionId = engine.sessionId
+        activeConversation = conv
+        activeConversationId = conv.id
+        pendingContextRestore = false
+        messages.clear()
+        conv.messages.forEach { m ->
+            messages.add(UiMessage(nextMsgId++, m.role, m.text, m.reasoning, null, m.isError))
+        }
+        currentAssistantId = null
+        running = false
+        backStack.clear()
+        page = AppPage.CHAT
+        refreshHistory()
+        if (!engineReady) {
+            if (conv.messages.isNotEmpty()) pendingContextRestore = true
+            return
+        }
+        val oldSession = conv.engineSessionId
+        engineStatus = "正在恢复会话…"
+        engineReady = false
+        viewModelScope.launch {
+            try {
+                if (oldSession != null) {
+                    withContext(Dispatchers.IO) { engine.resumeSession(oldSession) }
+                    pendingContextRestore = false
+                } else {
+                    withContext(Dispatchers.IO) { engine.createSession(settings) }
+                    conv.engineSessionId = engine.sessionId
+                    pendingContextRestore = true
+                }
+                engineReady = true
+                engineStatus = "就绪 · ${settings.active.name} · ${settings.model}"
+            } catch (e: Exception) {
+                try {
+                    withContext(Dispatchers.IO) { engine.createSession(settings) }
+                    conv.engineSessionId = engine.sessionId
+                    pendingContextRestore = true
+                    engineReady = true
+                    engineStatus = "就绪 · ${settings.active.name} · ${settings.model}"
+                } catch (e2: Exception) {
+                    addSystem("恢复历史会话失败：${e2.message}")
+                    engineReady = false
+                }
+            }
+        }
+    }
+
+    fun setPinned(id: String, pinned: Boolean) {
+        val conv = conversations.firstOrNull { it.id == id } ?: return
+        conv.pinned = pinned
+        refreshHistory()
+        persistConversations()
+    }
+
+    fun renameConversation(id: String, title: String) {
+        val conv = conversations.firstOrNull { it.id == id } ?: return
+        conv.title = title.trim().replace(Regex("\\s+"), " ").ifBlank { "新对话" }.take(60)
+        refreshHistory()
+        persistConversations()
+    }
+
+    fun setArchived(id: String, archived: Boolean) {
+        val conv = conversations.firstOrNull { it.id == id } ?: return
+        if (archived && id == activeConversationId && running) return
+        conv.archived = archived
+        if (archived && id == activeConversationId) {
+            newChat()
+        } else {
+            refreshHistory()
+            persistConversations()
+        }
+    }
+
+    fun deleteConversation(id: String) {
+        if (running) return
+        val conv = conversations.firstOrNull { it.id == id } ?: return
+        val wasActive = activeConversationId == id
+        if (wasActive) {
+            activeConversation = null
+            activeConversationId = null
+            pendingContextRestore = false
+            messages.clear()
+            currentAssistantId = null
+        }
+        conversations.remove(conv)
+        refreshHistory()
+        persistConversations()
+        if (wasActive) {
+            if (engineReady) {
+                engineReady = false
+                engineStatus = "正在新建会话…"
+                viewModelScope.launch {
+                    runCatching { withContext(Dispatchers.IO) { engine.createSession(settings) } }
+                        .onSuccess {
+                            engineReady = true
+                            engineStatus = "就绪 · ${settings.active.name} · ${settings.model}"
+                        }
+                        .onFailure {
+                            addSystem("新建会话失败：${it.message}")
+                            startEngine()
+                        }
+                }
+            } else if (!starting) {
+                startEngine()
+            }
+        }
+    }
+
+    // ---------- terminal & files ----------
+
+    fun runTerminal(command: String) {
+        val cmd = command.trim()
+        if (cmd.isEmpty() || terminalRunning) return
+        terminalOutput += (if (terminalOutput.isEmpty()) "" else "\n") + "$ " + cmd + "\n"
+        terminalRunning = true
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.IO) {
+                runCatching { engine.runShell(cmd) }.getOrElse { "错误：${it.message}" }
+            }
+            terminalOutput += out + (if (out.endsWith("\n") || out.isEmpty()) "" else "\n")
+            if (terminalOutput.length > 300_000) terminalOutput = terminalOutput.takeLast(300_000)
+            terminalRunning = false
+        }
+    }
+
+    fun clearTerminal() { terminalOutput = "" }
+
+    fun loadFiles(path: String = currentDir) {
+        val base = workspaceDir
+        val dir = File(base, path).canonicalFile
+        if (!dir.path.startsWith(base.canonicalPath)) return
+        currentDir = path
+        files = (dir.listFiles() ?: emptyArray())
+            .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+            .map { FileItem(it.name, it.isDirectory, if (path.isEmpty()) it.name else "$path/${it.name}") }
+    }
+
+    fun enterDir(name: String) {
+        val path = if (currentDir.isEmpty()) name else "$currentDir/$name"
+        loadFiles(path)
+    }
+
+    fun parentDir() {
+        if (currentDir.isEmpty()) return
+        val p = currentDir.substringBeforeLast('/', "")
+        loadFiles(p)
+    }
+
+    private fun safeFile(path: String): File? {
+        val f = File(workspaceDir, path).canonicalFile
+        val root = workspaceDir.canonicalFile
+        return if (f.path.startsWith(root.path + File.separator)) f else null
+    }
+
+    fun readWorkspaceFile(path: String): Result<String> = runCatching {
+        val f = safeFile(path) ?: error("路径超出工作区")
+        if (!f.isFile) error("文件不存在")
+        if (f.length() > 1_000_000) error("文件超过 1MB，请用终端查看")
+        f.readText(Charsets.UTF_8)
+    }
+
+    fun writeWorkspaceFile(path: String, content: String): Result<Unit> = runCatching {
+        val f = safeFile(path) ?: error("路径超出工作区")
+        f.parentFile?.mkdirs()
+        f.writeText(content, Charsets.UTF_8)
+        loadFiles(currentDir)
+    }
+
+    fun createWorkspaceFile(path: String): Result<String> = runCatching {
+        val p = path.trim().trimStart('/')
+        if (p.isEmpty()) error("文件名不能为空")
+        val f = safeFile(if (currentDir.isEmpty()) p else "$currentDir/$p") ?: error("路径超出工作区")
+        if (f.exists()) error("已存在同名文件")
+        f.parentFile?.mkdirs()
+        f.writeText("", Charsets.UTF_8)
+        loadFiles(currentDir)
+        f.relativeTo(workspaceDir).path
+    }
+
+    fun deleteWorkspaceFile(path: String): Result<Unit> = runCatching {
+        val f = safeFile(path) ?: error("路径超出工作区")
+        if (f.isDirectory) {
+            if (f.listFiles()?.isNotEmpty() == true) error("目录非空")
+            if (!f.delete()) error("删除失败")
+        } else {
+            if (!f.delete()) error("删除失败")
+        }
+        loadFiles(currentDir)
+    }
+
+    // ---------- plugins ----------
+
+    fun loadPlugins() {
+        if (pluginsLoading) return
+        pluginsLoading = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { engine.runCli(listOf("plugins", "list", "--json", "--available"), 120_000) }.getOrNull() }
+            if (result == null) {
+                pluginNotice = "插件目录读取失败"
+            } else {
+                val jsonText = extractJsonObject(result.stdout)
+                if (jsonText == null) {
+                    pluginNotice = ("读取插件目录失败（退出码 ${result.code}）\n" + result.text).takeLast(1500)
+                } else {
+                    runCatching {
+                        val root = JSONObject(jsonText)
+                        installedPlugins = parsePlugins(root.optJSONArray("installed"), defaultInstalled = true)
+                        marketplacePlugins = parsePlugins(root.optJSONArray("available"), defaultInstalled = false)
+                        pluginsLoaded = true
+                        val diags = root.optJSONArray("diagnostics")
+                        if (pluginNotice.isBlank() && diags != null && diags.length() > 0) {
+                            val msgs = (0 until minOf(diags.length(), 3)).mapNotNull { diags.optJSONObject(it)?.optString("message")?.ifBlank { null }?.let { localizePluginText(it) } }
+                            if (msgs.isNotEmpty()) pluginNotice = "插件诊断：" + msgs.joinToString("；")
+                        }
+                    }.onFailure { pluginNotice = "解析插件目录失败：${it.message}"; }
+                }
+            }
+            pluginsLoading = false
+        }
+    }
+
+    private fun extractJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        return if (start >= 0 && end > start) text.substring(start, end + 1) else null
+    }
+
+    private fun parsePlugins(arr: org.json.JSONArray?, defaultInstalled: Boolean): List<PluginInfo> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<PluginInfo>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").ifBlank { o.optString("name") }
+            if (id.isBlank()) continue
+            val mcp = o.optJSONArray("declaredMcpServerNames")?.length()
+                ?: o.optJSONArray("mcpServerNames")?.length() ?: 0
+            val rawName = o.optString("name").ifBlank { id.substringBefore('@') }
+            out.add(PluginInfo(
+                id = id,
+                name = localizedPluginName(rawName),
+                version = o.optString("version"),
+                description = localizedPluginDescription(rawName, o.optString("description")),
+                enabled = o.optBoolean("enabled", false),
+                installed = o.optBoolean("installed", defaultInstalled),
+                marketplace = o.optString("marketplace"),
+                source = o.optString("source"),
+                skills = o.optInt("skillCount", 0),
+                mcp = mcp,
+            ))
+        }
+        return out
+    }
+
+    fun pluginAction(action: String, plugin: PluginInfo) {
+        pluginNotice = "正在执行：${actionLabel(action)} ${plugin.id} …"
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { engine.runCli(listOf("plugins", action, plugin.id), 180_000) }
+                    .getOrElse { CliResult(-1, "", it.message ?: "执行失败") }
+            }
+            pluginNotice = if (result.code == 0) {
+                "已${actionLabel(action)}：${plugin.name}。如界面没有变化，请重启引擎。"
+            } else {
+                ("${actionLabel(action)}失败（退出码 ${result.code}）" +
+                    localizePluginText(result.text.trim()).takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()).takeLast(1500)
+            }
+            pluginsLoading = false
+            loadPlugins()
+        }
+    }
+
+    fun actionLabel(action: String): String = when (action) {
+        "install" -> "安装"
+        "uninstall" -> "卸载"
+        "enable" -> "启用"
+        "disable" -> "禁用"
+        "update" -> "更新"
+        else -> action
+    }
+
+    // ---------- phone control ----------
+
+    fun refreshPhoneState() {
+        accessibilityEnabled = ZcodeAccessibilityService.isEnabled
+        phoneBridgeRunning = PhoneBridge.isRunning()
+    }
+
+    fun testPhoneControl() {
+        if (phoneBusy) return
+        phoneBusy = true
+        phoneDump = ""
+        refreshPhoneState()
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.IO) {
+                runCatching { PhoneTools.execute("screen", JSONObject()).optString("text") }
+                    .getOrElse { "手机操控测试失败：${it.message}" }
+            }
+            phoneDump = out
+            phoneBusy = false
+            refreshPhoneState()
+        }
+    }
+
+    fun refreshDiagnostics(): String = engine.readLogTail(6000)
+
+    override fun onCleared() {
+        syncActiveConversation()
+        runCatching { conversationStore.save(snapshotConversations()) }
+        engine.stop()
+        super.onCleared()
+    }
+}

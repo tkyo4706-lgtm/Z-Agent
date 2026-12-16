@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/qemu-static/usr/bin/qemu-x86_64-static -L /opt/x86sysroot /root/workspace/zcode-mobile-dev/tools/aapt2-x86_64 "$@"

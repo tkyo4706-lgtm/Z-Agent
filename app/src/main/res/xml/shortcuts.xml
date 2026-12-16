@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="circle_assist"
+        android:enabled="true"
+        android:exported="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutLongLabel="@string/shortcut_circle_long"
+        android:shortcutShortLabel="@string/shortcut_circle_short">
+        <intent
+            android:action="android.intent.action.MAIN"
+            android:targetClass="com.zcode.mobile.AssistantActivity"
+            android:targetPackage="com.zcode.mobile" />
+    </shortcut>
+</shortcuts>
