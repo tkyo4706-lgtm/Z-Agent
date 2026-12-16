@@ -117,3 +117,10 @@ object AgentFileDelivery {
         return JSONObject().put("text", "已把文件「${file.name}」发送给用户。文件卡片已显示在对话里。")
     }
 }
+
+
+fun ChatFile.isImageFile(): Boolean {
+    val lower = name.lowercase()
+    return mime.startsWith("image/") || lower.endsWith(".png") || lower.endsWith(".jpg") ||
+        lower.endsWith(".jpeg") || lower.endsWith(".webp") || lower.endsWith(".gif")
+}

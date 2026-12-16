@@ -1549,8 +1549,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (update?.code == 0) prefs.edit().putLong("refreshed_at", now).apply()
                     else refreshFailed = true
                 }
-                val types = fetchOfficialPublisherTypes()
-                if (types.isNotEmpty()) officialPublisherTypes = types
+                var types = fetchOfficialPublisherTypes()
+                if (types.isEmpty()) {
+                    val cached = prefs.getString("publisher_types", "").orEmpty()
+                    if (cached.isNotBlank()) types = parsePublisherTypes(cached)
+                }
+                if (types.isNotEmpty()) {
+                    officialPublisherTypes = types
+                    prefs.edit().putString("publisher_types", JSONObject(types).toString()).apply()
+                }
                 val list = runCatching { engine.runCli(listOf("plugins", "list", "--json", "--available"), 120_000) }.getOrNull()
                 Triple(list, refreshFailed, types.isNotEmpty())
             }
@@ -1581,6 +1588,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             pluginsLoading = false
         }
+    }
+
+    private fun parsePublisherTypes(raw: String): Map<String, String> {
+        return runCatching {
+            val o = JSONObject(raw)
+            val out = LinkedHashMap<String, String>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                out[key] = o.optString(key).ifBlank { "official" }
+            }
+            out
+        }.getOrDefault(emptyMap())
     }
 
     /** Fetch ZCode's publisherType map so official and community plugins can be shown separately. */

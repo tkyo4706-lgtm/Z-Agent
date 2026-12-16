@@ -2,6 +2,7 @@ package com.zcode.mobile
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.app.role.RoleManager
 import android.content.Intent
 import java.io.File
@@ -132,6 +133,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -141,7 +143,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -167,6 +171,8 @@ import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -572,7 +578,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.17", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.18", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1072,6 +1078,37 @@ private fun MessageItem(vm: MainViewModel, msg: UiMessage) {
 private fun ChatFileCard(file: ChatFile) {
     val p = LocalZPalette.current
     val context = LocalContext.current
+    if (file.isImageFile()) {
+        val bitmap = rememberChatImage(file, 1200)
+        if (bitmap != null) {
+            Surface(
+                onClick = { openChatFile(context, file) },
+                shape = RoundedCornerShape(14.dp),
+                color = p.surface,
+                border = BorderStroke(1.dp, p.border),
+                modifier = Modifier.widthIn(max = 260.dp),
+            ) {
+                Column {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = file.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxWidth().height(170.dp),
+                    )
+                    Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(file.name, fontSize = 11.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(formatChatFileSize(file.size), fontSize = 10.sp, color = p.muted)
+                        }
+                        IconButton(onClick = { shareChatFile(context, file) }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Share, contentDescription = "分享文件", tint = p.muted, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+            return
+        }
+    }
     Surface(
         onClick = { openChatFile(context, file) },
         shape = RoundedCornerShape(14.dp),
@@ -1091,6 +1128,31 @@ private fun ChatFileCard(file: ChatFile) {
             }
         }
     }
+}
+
+@Composable
+private fun rememberChatImage(file: ChatFile, maxDim: Int): ImageBitmap? {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, file.path, maxDim) {
+        value = withContext(Dispatchers.IO) { decodeChatImage(file.path, maxDim)?.asImageBitmap() }
+    }
+    return bitmap
+}
+
+private fun decodeChatImage(path: String, maxDim: Int): android.graphics.Bitmap? {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        var sample = 1
+        while (maxOf(w, h) / sample > maxDim) sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inJustDecodeBounds = false
+            inSampleSize = sample
+        }
+        BitmapFactory.decodeFile(path, opts)
+    }.getOrNull()
 }
 
 private fun formatChatFileSize(bytes: Long): String {
@@ -1238,7 +1300,20 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
                 vm.pendingAttachments.forEach { file ->
                     Surface(shape = RoundedCornerShape(14.dp), color = p.surface, border = BorderStroke(1.dp, p.border)) {
                         Row(Modifier.padding(start = 10.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = p.muted, modifier = Modifier.size(14.dp))
+                            if (file.isImageFile()) {
+                                val thumb = rememberChatImage(file, 200)
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb, contentDescription = file.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)),
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = p.muted, modifier = Modifier.size(14.dp))
+                                }
+                            } else {
+                                Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = p.muted, modifier = Modifier.size(14.dp))
+                            }
                             Spacer(Modifier.width(5.dp))
                             Text(file.name, fontSize = 11.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
                             IconButton(onClick = { vm.removePendingAttachment(file.id) }, modifier = Modifier.size(26.dp)) {
@@ -1489,7 +1564,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.17 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.18 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2676,7 +2751,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.17 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.18 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)
