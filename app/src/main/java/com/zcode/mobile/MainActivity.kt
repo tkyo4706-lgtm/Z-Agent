@@ -2,6 +2,8 @@ package com.zcode.mobile
 
 import android.app.Activity
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.BitmapFactory
 import android.app.role.RoleManager
 import android.content.Intent
@@ -20,6 +22,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
@@ -28,6 +31,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,6 +69,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.AttachFile
@@ -161,6 +168,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
@@ -578,7 +587,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.18", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.19", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1070,19 +1079,60 @@ private fun MessageItem(vm: MainViewModel, msg: UiMessage) {
                     msg.files.forEach { file -> ChatFileCard(file) }
                 }
             }
+            if (msg.text.isNotBlank() && msg.status == null) {
+                MessageActions(vm, msg)
+            }
         }
     }
+}
+
+@Composable
+private fun MessageActions(vm: MainViewModel, msg: UiMessage) {
+    val p = LocalZPalette.current
+    val context = LocalContext.current
+    Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        IconButton(onClick = { copyPlainText(context, msg.text) }, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "复制", tint = p.muted, modifier = Modifier.size(15.dp))
+        }
+        IconButton(onClick = { vm.speakMessage(msg.id, msg.text) }, modifier = Modifier.size(30.dp)) {
+            Icon(
+                if (vm.speakingMessageId == msg.id) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                contentDescription = if (vm.speakingMessageId == msg.id) "停止朗读" else "朗读",
+                tint = if (vm.speakingMessageId == msg.id) p.accent else p.muted,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        IconButton(onClick = { sharePlainText(context, msg.text) }, modifier = Modifier.size(30.dp)) {
+            Icon(Icons.Rounded.Share, contentDescription = "分享文字", tint = p.muted, modifier = Modifier.size(15.dp))
+        }
+    }
+}
+
+private fun copyPlainText(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("Z Agent", text))
+    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+}
+
+private fun sharePlainText(context: Context, text: String) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    runCatching { context.startActivity(Intent.createChooser(intent, "分享文字")) }
+        .onFailure { Toast.makeText(context, it.message ?: "分享失败", Toast.LENGTH_SHORT).show() }
 }
 
 @Composable
 private fun ChatFileCard(file: ChatFile) {
     val p = LocalZPalette.current
     val context = LocalContext.current
+    var showViewer by remember(file.id) { mutableStateOf(false) }
     if (file.isImageFile()) {
         val bitmap = rememberChatImage(file, 1200)
         if (bitmap != null) {
             Surface(
-                onClick = { openChatFile(context, file) },
+                onClick = { showViewer = true },
                 shape = RoundedCornerShape(14.dp),
                 color = p.surface,
                 border = BorderStroke(1.dp, p.border),
@@ -1106,6 +1156,7 @@ private fun ChatFileCard(file: ChatFile) {
                     }
                 }
             }
+            if (showViewer) ImagePreviewDialog(file) { showViewer = false }
             return
         }
     }
@@ -1126,6 +1177,52 @@ private fun ChatFileCard(file: ChatFile) {
             IconButton(onClick = { shareChatFile(context, file) }, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Share, contentDescription = "分享文件", tint = p.muted, modifier = Modifier.size(16.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun ImagePreviewDialog(file: ChatFile, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val bitmap = rememberChatImage(file, 2400)
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val transformable = rememberTransformableState { zoom, pan, _ ->
+        val next = (scale * zoom).coerceIn(1f, 8f)
+        scale = next
+        offset = if (next > 1f) offset + pan else Offset.Zero
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap, contentDescription = file.name, contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                        .transformable(transformable)
+                        .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+                )
+            } else {
+                CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+            }
+            Row(Modifier.align(Alignment.TopStart).padding(top = 26.dp, start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                ViewerIconButton(Icons.Rounded.Close, "关闭图片") { onDismiss() }
+                Spacer(Modifier.width(8.dp))
+                ViewerIconButton(Icons.Rounded.Share, "分享图片") { shareChatFile(context, file) }
+            }
+            Text(
+                file.name, color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 24.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ViewerIconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = CircleShape, color = Color.Black.copy(alpha = 0.45f)) {
+        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1503,6 +1600,10 @@ private fun QuickPanel(vm: MainViewModel, onDismiss: () -> Unit) {
             onDismiss()
             context.startActivity(Intent(context, AssistantActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+        QuickAction(Icons.Rounded.Share, "分享当前对话", "导出为 Markdown 文件并分享") {
+            onDismiss()
+            shareConversationMarkdown(context, vm)
+        }
         QuickAction(Icons.Rounded.AutoAwesome, "选择模型", "当前：${shortModelName(vm.settings.model)} · ${reasoningLabel(vm.settings.reasoning)}") { onDismiss(); vm.requestModelPicker() }
         QuickAction(Icons.Rounded.Tune, "管理模型接入", "API Key、接口地址与渠道") { onDismiss(); vm.go(AppPage.MODELS) }
         QuickAction(Icons.Rounded.Extension, "插件市场", "安装和管理 ZCode 插件") { onDismiss(); vm.go(AppPage.PLUGINS) }
@@ -1525,6 +1626,45 @@ private fun QuickPanel(vm: MainViewModel, onDismiss: () -> Unit) {
             }
             TextButton(onClick = { onDismiss(); vm.resetToChat(); vm.newChat() }) { Text("开始", fontSize = 12.sp) }
         }
+    }
+}
+
+private fun shareConversationMarkdown(context: Context, vm: MainViewModel) {
+    if (vm.messages.isEmpty()) {
+        Toast.makeText(context, "当前对话还没有消息", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val title = vm.history.firstOrNull { it.isActive }?.title?.ifBlank { "Z Agent 对话" } ?: "Z Agent 对话"
+    val sb = StringBuilder()
+    sb.append("# ").append(title).append("\n\n")
+    sb.append("- 模型：").append(vm.settings.active.name).append(" · ").append(vm.settings.model).append("\n")
+    sb.append("- 版本：Z Agent 0.9.19\n")
+    for (m in vm.messages) {
+        if (m.role == "system") continue
+        val label = if (m.role == "user") "用户" else "Z Agent"
+        if (m.text.isNotBlank()) {
+            sb.append("\n## ").append(label).append("\n\n").append(m.text).append("\n")
+        }
+        if (m.files.isNotEmpty()) {
+            sb.append("\n附件：\n")
+            m.files.forEach { sb.append("- ").append(it.name).append("（").append(formatChatFileSize(it.size)).append("）\n") }
+        }
+    }
+    runCatching {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(dir, "z-agent-chat-${System.currentTimeMillis()}.md")
+        file.writeText(sb.toString(), Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/markdown"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "分享对话"))
+    }.onFailure {
+        // Fallback to plain text if sharing a file is not available.
+        sharePlainText(context, sb.toString())
     }
 }
 
@@ -1564,7 +1704,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.18 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.19 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2751,7 +2891,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.18 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.19 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

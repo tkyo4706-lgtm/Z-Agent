@@ -6,6 +6,8 @@ import android.provider.OpenableColumns
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
@@ -26,6 +28,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.UUID
 import rikka.shizuku.Shizuku
 
@@ -204,6 +207,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var pluginNotice by mutableStateOf(""); private set
     var pluginDevBusy by mutableStateOf(false); private set
     @Volatile private var officialPublisherTypes: Map<String, String> = emptyMap()
+    // text-to-speech (read an assistant answer aloud)
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsUtterance: String? = null
+    private var pendingSpeech: Pair<Long, String>? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    var speakingMessageId by mutableStateOf<Long?>(null); private set
 
     // phone control
     var accessibilityEnabled by mutableStateOf(false); private set
@@ -2083,7 +2093,100 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------- read aloud ----------
+
+    /** Toggle text-to-speech for one assistant message. */
+    fun speakMessage(id: Long, text: String) {
+        val clean = cleanForSpeech(text)
+        if (clean.isBlank()) return
+        if (speakingMessageId == id) {
+            stopSpeaking()
+            return
+        }
+        val engine = tts
+        if (engine == null) {
+            pendingSpeech = id to clean
+            initTts()
+            return
+        }
+        if (ttsReady) speakNow(engine, id, clean) else pendingSpeech = id to clean
+    }
+
+    fun stopSpeaking() {
+        pendingSpeech = null
+        ttsUtterance = null
+        speakingMessageId = null
+        runCatching { tts?.stop() }
+    }
+
+    private fun initTts() {
+        if (tts != null) return
+        val engine = TextToSpeech(getApplication()) { status ->
+            uiHandler.post {
+                ttsReady = status == TextToSpeech.SUCCESS
+                if (ttsReady) {
+                    val lang = runCatching { tts?.setLanguage(Locale.SIMPLIFIED_CHINESE) }.getOrNull()
+                    if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        runCatching { tts?.setLanguage(Locale.getDefault()) }
+                    }
+                    runCatching { tts?.setSpeechRate(1.0f) }
+                    pendingSpeech?.let { (id, text) ->
+                        pendingSpeech = null
+                        speakNow(tts!!, id, text)
+                    }
+                } else {
+                    pendingSpeech = null
+                    speakingMessageId = null
+                }
+            }
+        }
+        tts = engine
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) { clearForUtterance(utteranceId) }
+            override fun onError(utteranceId: String?) { clearForUtterance(utteranceId) }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) { clearForUtterance(utteranceId) }
+        })
+    }
+
+    private fun speakNow(engine: TextToSpeech, id: Long, text: String) {
+        if (!ttsReady) return
+        val utterance = "zagent-msg-$id-${System.nanoTime()}"
+        ttsUtterance = utterance
+        speakingMessageId = id
+        val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utterance)
+        if (result != TextToSpeech.SUCCESS) {
+            ttsUtterance = null
+            speakingMessageId = null
+        }
+    }
+
+    private fun clearForUtterance(utteranceId: String?) {
+        if (utteranceId != null && utteranceId == ttsUtterance) {
+            uiHandler.post {
+                if (ttsUtterance == utteranceId) {
+                    ttsUtterance = null
+                    speakingMessageId = null
+                }
+            }
+        }
+    }
+
+    private fun cleanForSpeech(raw: String): String {
+        return raw
+            .replace(Regex("```[\\s\\S]*?```"), "代码块。")
+            .replace(Regex("`([^`]*)`"), "$1")
+            .replace(Regex("!\\[[^]]*]\\([^)]*\\)"), "图片")
+            .replace(Regex("\\[([^]]+)]\\([^)]*\\)"), "$1")
+            .replace(Regex("[#>*_~|]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     override fun onCleared() {
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
         syncActiveConversation()
         runCatching { conversationStore.save(snapshotConversations()) }
         engine.stop()
