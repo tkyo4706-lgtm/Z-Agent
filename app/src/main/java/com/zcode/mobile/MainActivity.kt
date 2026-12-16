@@ -338,6 +338,7 @@ fun ZCodeApp(vm: MainViewModel) {
     val scope = rememberCoroutineScope()
     var quickSheet by remember { mutableStateOf(false) }
     var modelSheet by remember { mutableStateOf(false) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
     val hazeState = remember { HazeState() }
 
     LaunchedEffect(vm.modelPickerRequest) {
@@ -428,8 +429,11 @@ fun ZCodeApp(vm: MainViewModel) {
             )
         }
     }
-    if (vm.showUpdatePrompt && vm.updateAvailable) {
+    if (!showSplash && vm.showUpdatePrompt && vm.updateAvailable) {
         UpdatePromptDialog(vm, onDismiss = { vm.dismissUpdatePrompt() })
+    }
+    if (showSplash) {
+        ZAgentSplash(vm, onFinished = { showSplash = false })
     }
 }
 
@@ -494,10 +498,11 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
         Spacer(Modifier.height(8.dp))
         Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(p.accent),
-                contentAlignment = Alignment.Center,
-            ) { Text("Z", color = p.onAccent, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+            Image(
+                painter = painterResource(R.drawable.ic_terminal_logo),
+                contentDescription = "Z Agent",
+                modifier = Modifier.size(38.dp),
+            )
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
@@ -550,7 +555,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.11", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.12", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -743,10 +748,11 @@ private fun OnboardingPage(vm: MainViewModel) {
     val context = LocalContext.current
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                Modifier.size(86.dp).clip(RoundedCornerShape(26.dp)).background(p.accent),
-                contentAlignment = Alignment.Center,
-            ) { Text("Z", color = p.onAccent, fontSize = 44.sp, fontWeight = FontWeight.Black) }
+            Image(
+                painter = painterResource(R.drawable.ic_terminal_logo),
+                contentDescription = "Z Agent 图标",
+                modifier = Modifier.size(96.dp),
+            )
             Spacer(Modifier.height(18.dp))
             Text("Z Agent", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = p.text)
             Text("你的手机 AI 助手", fontSize = 15.sp, color = p.muted, modifier = Modifier.padding(top = 4.dp))
@@ -953,10 +959,11 @@ private fun MessageItem(vm: MainViewModel, msg: UiMessage) {
         return
     }
     Row(Modifier.fillMaxWidth()) {
-        Box(
-            Modifier.size(26.dp).clip(CircleShape).background(p.surfaceHigh),
-            contentAlignment = Alignment.Center,
-        ) { Text("Z", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+        Image(
+            painter = painterResource(R.drawable.ic_terminal_logo),
+            contentDescription = null,
+            modifier = Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)),
+        )
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1230,13 +1237,15 @@ private fun SettingsPage(vm: MainViewModel) {
             val settingsHeaderShape = RoundedCornerShape(20.dp)
             Surface(shape = settingsHeaderShape, color = Color.Transparent, modifier = Modifier.fillMaxWidth().liquidGlass(p, settingsHeaderShape, 8.dp)) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(48.dp).clip(RoundedCornerShape(15.dp)).background(p.accent), contentAlignment = Alignment.Center) {
-                        Text("Z", color = p.onAccent, fontSize = 24.sp, fontWeight = FontWeight.Black)
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.ic_terminal_logo),
+                        contentDescription = "Z Agent 图标",
+                        modifier = Modifier.size(52.dp),
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.11 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.12 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2220,12 +2229,14 @@ private fun AboutPage(vm: MainViewModel) {
             val aboutHeaderShape = RoundedCornerShape(20.dp)
             Surface(shape = aboutHeaderShape, color = Color.Transparent, modifier = Modifier.fillMaxWidth().liquidGlass(p, aboutHeaderShape, 8.dp)) {
                 Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.size(64.dp).clip(RoundedCornerShape(20.dp)).background(p.accent), contentAlignment = Alignment.Center) {
-                        Text("Z", color = p.onAccent, fontSize = 32.sp, fontWeight = FontWeight.Black)
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.ic_terminal_logo),
+                        contentDescription = "Z Agent 图标",
+                        modifier = Modifier.size(72.dp),
+                    )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.11 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.12 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)
