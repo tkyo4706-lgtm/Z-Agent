@@ -563,7 +563,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.13", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.14", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1278,7 +1278,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.13 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.14 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -1849,7 +1849,11 @@ private fun PhonePage(vm: MainViewModel) {
                 }
                 Text(
                     "工具：phone_screen · phone_tap · phone_swipe · phone_input_text · phone_tap_text · phone_press_key · phone_open_app · phone_list_apps · phone_current_app · phone_screenshot",
-                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                )
+                Text(
+                    "AI 调用手机工具时，屏幕顶部会出现“Z Agent 正在操控手机”的悬浮条；点“停止”会立即停止本轮并阻止后续手机工具调用。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
             Text(
@@ -2269,7 +2273,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.13 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.14 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

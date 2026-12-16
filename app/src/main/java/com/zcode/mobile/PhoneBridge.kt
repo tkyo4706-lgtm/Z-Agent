@@ -1,6 +1,10 @@
 package com.zcode.mobile
 
 import android.content.Context
+import android.graphics.Color as AndroidColor
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -9,10 +13,16 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.util.TypedValue
 import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.widget.LinearLayout
+import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -76,7 +86,7 @@ object PhoneBridge {
                 } else {
                     val tool = request.optString("tool")
                     val args = request.optJSONObject("args") ?: JSONObject()
-                    val result = PhoneTools.execute(tool, args)
+                    val result = PhoneTools.execute(tool, args, fromBridge = true)
                     response.put("ok", true)
                     response.put("result", result)
                 }
@@ -98,7 +108,13 @@ object PhoneBridge {
 }
 
 object PhoneTools {
-    fun execute(tool: String, args: JSONObject): JSONObject {
+    fun execute(tool: String, args: JSONObject, fromBridge: Boolean = false): JSONObject {
+        if (fromBridge) {
+            if (PhoneControlSession.isStopRequested()) {
+                throw PhoneToolException("stopped", "用户已停止手机操控")
+            }
+            PhoneControlSession.onPhoneToolUsed()
+        }
         val svc = ZcodeAccessibilityService.instance
             ?: throw PhoneToolException("accessibility_off", "无障碍服务未开启。请在 Z Agent 手机版 → 手机 → 开启无障碍，然后重试。")
         fun num(key: String): Float {
@@ -160,18 +176,123 @@ class ZcodeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        PhoneControlSession.syncOverlay()
     }
 
     override fun onAccessibilityEvent(event: android.view.accessibility.AccessibilityEvent?) {}
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        hidePhoneControlOverlay()
+    }
     override fun onDestroy() {
+        hidePhoneControlOverlayOnMain()
+        overlayHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         super.onDestroy()
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        hidePhoneControlOverlayOnMain()
+        overlayHandler.removeCallbacksAndMessages(null)
         if (instance === this) instance = null
         return super.onUnbind(intent)
+    }
+
+    private val overlayHandler = Handler(Looper.getMainLooper())
+    private var phoneControlOverlay: View? = null
+    private var phoneControlWindowManager: WindowManager? = null
+
+    private fun windowManagerForOverlay(): WindowManager {
+        return phoneControlWindowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager).also {
+            phoneControlWindowManager = it
+        }
+    }
+
+    fun showPhoneControlOverlay() {
+        overlayHandler.post { showPhoneControlOverlayOnMain() }
+    }
+
+    fun hidePhoneControlOverlay() {
+        overlayHandler.post { hidePhoneControlOverlayOnMain() }
+    }
+
+    private fun showPhoneControlOverlayOnMain() {
+        if (phoneControlOverlay != null) return
+        val wm = windowManagerForOverlay()
+        val density = resources.displayMetrics.density
+        fun pd(v: Int): Int = (v * density + 0.5f).toInt()
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(pd(14), pd(8), pd(8), pd(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = pd(26).toFloat()
+                setColor(AndroidColor.parseColor("#E6191B22"))
+                setStroke(pd(1), AndroidColor.parseColor("#66FFFFFF"))
+            }
+            elevation = pd(8).toFloat()
+        }
+        val dot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(AndroidColor.parseColor("#2F7BFF"))
+            }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        bar.addView(dot, LinearLayout.LayoutParams(pd(8), pd(8)).apply { marginEnd = pd(8) })
+        val label = TextView(this).apply {
+            text = "Z Agent 正在操控手机"
+            setTextColor(AndroidColor.parseColor("#F5F7FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        }
+        bar.addView(label, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ))
+        val stop = TextView(this).apply {
+            text = "停止"
+            setTextColor(AndroidColor.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(pd(14), pd(6), pd(14), pd(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = pd(18).toFloat()
+                setColor(AndroidColor.parseColor("#FF453A"))
+            }
+            setOnClickListener { PhoneControlSession.requestStop() }
+        }
+        bar.addView(stop, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = pd(10) })
+
+        val statusBarHeight = resources.getIdentifier("status_bar_height", "dimen", "android")
+            .let { id -> if (id > 0) resources.getDimensionPixelSize(id) else pd(24) }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = statusBarHeight + pd(10)
+        }
+        runCatching { wm.addView(bar, params) }.onSuccess {
+            phoneControlOverlay = bar
+        }
+    }
+
+    private fun hidePhoneControlOverlayOnMain() {
+        val view = phoneControlOverlay ?: return
+        phoneControlOverlay = null
+        runCatching { windowManagerForOverlay().removeView(view) }
     }
 
     private fun <T> onMain(block: () -> T): T {

@@ -201,7 +201,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         override fun onEngineExit(code: Int) {
             engineReady = false
-            running = false
+            updateRunning(false)
             starting = false
             engineStatus = "引擎已退出 ($code)"
             updateAssistant { it.copy(status = null) }
@@ -215,6 +215,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        PhoneControlSession.installStopHandler { stopTurn() }
         conversations.addAll(conversationStore.load())
         refreshHistory()
         loadFiles("")
@@ -250,7 +251,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     "turn.started" -> {
-                        running = true
+                        updateRunning(true)
                         updateAssistant { if (it.text.isEmpty() && it.reasoning.isEmpty()) it.copy(status = "正在思考…") else it }
                     }
                     "tool.updated", "tool.started", "tool.completed" -> {
@@ -265,7 +266,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                         recordTurnUsage(payload)
-                        running = false
+                        updateRunning(false)
                         saveActiveConversation()
                     }
                     "turn.failed" -> {
@@ -277,10 +278,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             "state.updated" -> {
                 when (params.optString("reason")) {
-                    "prompt_started" -> running = true
+                    "prompt_started" -> updateRunning(true)
                     "prompt_completed" -> {
                         updateAssistant { it.copy(status = null) }
-                        running = false
+                        updateRunning(false)
                         saveActiveConversation()
                     }
                     "prompt_failed" -> {
@@ -292,14 +293,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             "v4/telemetry/event" -> {
                 when (params.optString("kind")) {
-                    "turn.started" -> running = true
+                    "turn.started" -> updateRunning(true)
                     "turn.terminal" -> {
                         if (params.optString("status") == "failed") {
                             val msg = params.optString("errorMessage").ifBlank { params.optString("errorCode") }
                             failTurn(msg.ifBlank { "模型请求失败" })
                         } else {
                             updateAssistant { it.copy(status = null) }
-                            running = false
+                            updateRunning(false)
                             saveActiveConversation()
                         }
                     }
@@ -327,7 +328,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val base = if (m.text.isBlank()) message else m.text + "\n\n[失败] " + message
             m.copy(text = base, status = null, isError = true)
         }
-        running = false
+        updateRunning(false)
         saveActiveConversation()
     }
 
@@ -459,7 +460,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         starting = true
         engineReady = false
-        running = false
+        updateRunning(false)
         conversations.forEach { it.engineSessionId = null }
         engineStatus = "正在启动 ZCode 引擎…"
         viewModelScope.launch {
@@ -495,7 +496,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pendingContextRestore = false
         messages.clear()
         currentAssistantId = null
-        running = false
+        updateRunning(false)
         conversations.forEach { it.engineSessionId = null }
         refreshHistory()
     }
@@ -590,7 +591,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         store.save(settings)
         messages.clear()
         currentAssistantId = null
-        running = false
+        updateRunning(false)
         engineReady = false
         resetToChat()
         startEngine()
@@ -668,7 +669,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } else {
                     addSystem("切换模型失败：${res.exceptionOrNull()?.message ?: "未知错误"}，正在重启引擎。")
                     engineReady = false
-                    running = false
+                    updateRunning(false)
                     startEngine()
                 }
             }
@@ -893,6 +894,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun send(text: String) {
         val content = text.trim()
         if (content.isEmpty() || !engineReady || running) return
+        PhoneControlSession.beginUserTurn()
         val conv = ensureActiveConversation()
         if (conv.title.isBlank()) conv.title = titleFromMessage(content)
         messages.add(UiMessage(nextMsgId++, "user", text = content))
@@ -903,7 +905,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val aid = nextMsgId++
         currentAssistantId = aid
         messages.add(UiMessage(aid, "assistant", status = "正在思考…"))
-        running = true
+        updateRunning(true)
         saveActiveConversation()
         viewModelScope.launch {
             try {
@@ -921,9 +923,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun updateRunning(value: Boolean) {
+        if (running == value) return
+        running = value
+        PhoneControlSession.onTurnRunningChanged(value)
+    }
+
     fun stopTurn() {
         if (!running) return
-        running = false
+        updateRunning(false)
         updateAssistant { it.copy(status = "已停止") }
         saveActiveConversation()
         viewModelScope.launch { withContext(Dispatchers.IO) { engine.stopTurn() } }
@@ -937,7 +945,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pendingContextRestore = false
         messages.clear()
         currentAssistantId = null
-        running = false
+        updateRunning(false)
         refreshHistory()
         engineStatus = "正在新建会话…"
         engineReady = false
@@ -975,7 +983,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             messages.add(UiMessage(nextMsgId++, m.role, m.text, m.reasoning, null, m.isError))
         }
         currentAssistantId = null
-        running = false
+        updateRunning(false)
         backStack.clear()
         page = AppPage.CHAT
         refreshHistory()
