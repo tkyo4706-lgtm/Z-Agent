@@ -23,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -91,6 +93,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -207,6 +213,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
     var visionUsable by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val hazeState = remember { HazeState() }
 
     BackHandler(onBack = onClose)
     LaunchedEffect(messages.size, asking) {
@@ -264,6 +271,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
         if (imageBitmap != null) {
             Image(
                 bitmap = imageBitmap,
@@ -318,6 +326,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
             strokes.forEach { drawStroke(it) }
             drawStroke(activeStroke)
         }
+        }
 
         Row(
             Modifier.fillMaxWidth().padding(top = 26.dp, start = 10.dp, end = 10.dp).align(Alignment.TopCenter),
@@ -325,7 +334,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
         ) {
             OverlayRoundButton(Icons.Rounded.Close, "关闭", onClose)
             Spacer(Modifier.weight(1f))
-            Surface(shape = RoundedCornerShape(50), color = p.surface.copy(alpha = 0.88f)) {
+            Surface(shape = RoundedCornerShape(50), color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.42f)) {
                 Text("圈选问", color = p.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
             }
             Spacer(Modifier.weight(1f))
@@ -338,7 +347,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
 
         if (messages.isEmpty()) {
             Surface(
-                shape = RoundedCornerShape(50), color = p.surface.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(50), color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.42f),
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 78.dp),
             ) {
                 Text(
@@ -367,12 +376,33 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                     }
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = p.surface.copy(alpha = 0.97f),
-                border = BorderStroke(1.dp, p.border),
-                tonalElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+            val panelShape = RoundedCornerShape(24.dp)
+            Box(
+                Modifier.fillMaxWidth().heightIn(max = 460.dp)
+                    .clip(panelShape)
+                    .hazeEffect(state = hazeState) {
+                        blurRadius = 16.dp
+                        backgroundColor = Color.Transparent
+                        val tintColor = (if (p.isLight) Color.White else Color(0xFF1C1C1E))
+                            .copy(alpha = if (p.isLight) 0.35f else 0.22f)
+                        tints = listOf(HazeDefaults.tint(tintColor))
+                        fallbackTint = HazeDefaults.tint(tintColor.copy(alpha = 0.60f))
+                        noiseFactor = 0.03f
+                    }
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                if (p.isLight) Color(0x59FFFFFF) else Color(0x4D1C1C1E),
+                                if (p.isLight) Color(0x1FFFFFFF) else Color(0x1A101012),
+                            ),
+                        ),
+                        panelShape,
+                    )
+                    .border(
+                        1.dp,
+                        Brush.linearGradient(listOf(p.glassSheen, p.glassEdge, p.glassSheen)),
+                        panelShape,
+                    ),
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -417,7 +447,10 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                         BasicTextField(
                             value = input,
                             onValueChange = { input = it },
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(p.surfaceHigh).padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                                .background(p.surfaceHigh.copy(alpha = if (p.isLight) 0.40f else 0.30f))
+                                .border(1.dp, p.border, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             textStyle = TextStyle(color = p.text, fontSize = 13.sp),
                             cursorBrush = SolidColor(p.accent),
                             maxLines = 3,
@@ -458,7 +491,7 @@ private fun OverlayRoundButton(
     val p = LocalZPalette.current
     Surface(
         onClick = onClick, shape = CircleShape,
-        color = p.surface.copy(alpha = 0.88f),
+        color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.4f),
         border = BorderStroke(1.dp, p.border),
     ) {
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
@@ -478,7 +511,7 @@ private fun OverlayBubble(msg: OverlayMessage) {
         }
     } else {
         Row(Modifier.fillMaxWidth()) {
-            Surface(shape = RoundedCornerShape(14.dp), color = if (msg.isError) p.err.copy(alpha = 0.14f) else p.surfaceHigh) {
+            Surface(shape = RoundedCornerShape(14.dp), color = if (msg.isError) p.err.copy(alpha = 0.14f) else p.surfaceHigh.copy(alpha = if (p.isLight) 0.55f else 0.45f)) {
                 Text(
                     msg.text,
                     color = if (msg.isError) p.err else p.text,

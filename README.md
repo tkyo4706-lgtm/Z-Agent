@@ -1,8 +1,10 @@
-# Z Agent（0.9.9）
+# Z Agent（0.9.10）
 
 自行开发的 Android 原生应用（Kotlin + Jetpack Compose），在手机本地运行 **ZCode 引擎**（CLI 0.18.4）。界面为本项目自写，不是下载现成的手机应用。
 
 作者：**T0Kyo_** · B站主页：<https://space.bilibili.com/1508653145>
+
+GitHub：<https://github.com/tkyo4706-lgtm/Z-Agent>
 
 ## 界面与操作
 

@@ -1287,7 +1287,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun fetchLatestRelease(): ReleaseInfo {
-        val conn = URL("https://api.github.com/repos/tkyo4706-lgtm/zcode-mobile/releases/latest")
+        val conn = URL("https://api.github.com/repos/tkyo4706-lgtm/Z-Agent/releases/latest")
             .openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
         conn.readTimeout = 20_000
@@ -1324,7 +1324,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Fallback when the unauthenticated GitHub API is rate-limited: read the public Releases Atom feed. */
     private fun fetchLatestReleaseFromFeed(): ReleaseInfo {
-        val conn = URL("https://github.com/tkyo4706-lgtm/zcode-mobile/releases.atom")
+        val conn = URL("https://github.com/tkyo4706-lgtm/Z-Agent/releases.atom")
             .openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000
         conn.readTimeout = 20_000

@@ -61,6 +61,7 @@
             android:exported="true"
             android:label="@string/assistant_label"
             android:launchMode="singleTop"
+            android:taskAffinity="com.zcode.mobile.assistant"
             android:theme="@style/Theme.ZCode.Assistant"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

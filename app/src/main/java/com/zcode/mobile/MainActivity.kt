@@ -179,7 +179,10 @@ class MainActivity : ComponentActivity() {
     private fun routeAssistToOverlay(intent: Intent?): Boolean {
         val action = intent?.action ?: return false
         if (action != Intent.ACTION_ASSIST && action != "android.intent.action.VOICE_ASSIST") return false
-        startActivity(Intent(this, AssistantActivity::class.java).setAction(action))
+        startActivity(
+            Intent(this, AssistantActivity::class.java).setAction(action)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+        )
         finish()
         return true
     }
@@ -560,7 +563,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.9", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.10", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1246,7 +1249,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.9 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.10 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2235,7 +2238,7 @@ private fun AboutPage(vm: MainViewModel) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.9 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.10 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)
@@ -2336,7 +2339,7 @@ private fun AboutPage(vm: MainViewModel) {
                     }
                 }
                 Text(
-                    "自动检测 GitHub 仓库 ${"tkyo4706-lgtm/zcode-mobile"} 的最新 Release；发布新版本后，打开 App 或回到前台会提示。",
+                    "自动检测 GitHub 仓库 ${"tkyo4706-lgtm/Z-Agent"} 的最新 Release；发布新版本后，打开 App 或回到前台会提示。",
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(bottom = 8.dp),
                 )
             }

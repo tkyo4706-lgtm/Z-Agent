@@ -32,7 +32,10 @@ class ZCodeVoiceSession(context: Context) : VoiceInteractionSession(context) {
         if (launched) return
         launched = true
         val intent = Intent(context, AssistantActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
+            )
         runCatching { startAssistantActivity(intent, Bundle()) }
             .onFailure { runCatching { context.startActivity(intent) } }
         hide()
