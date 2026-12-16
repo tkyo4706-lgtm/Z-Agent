@@ -10,6 +10,7 @@ data class StoredMessage(
     val text: String,
     val reasoning: String = "",
     val isError: Boolean = false,
+    val files: List<ChatFile> = emptyList(),
 )
 
 class Conversation(
@@ -73,6 +74,7 @@ class ConversationStore(context: Context) {
                             text = m.optString("text"),
                             reasoning = m.optString("reasoning"),
                             isError = m.optBoolean("isError", false),
+                            files = chatFilesFromJson(m.optJSONArray("files")),
                         ))
                     }
                 }
@@ -121,7 +123,8 @@ class ConversationStore(context: Context) {
                         .put("role", m.role)
                         .put("text", m.text)
                         .put("reasoning", m.reasoning)
-                        .put("isError", m.isError))
+                        .put("isError", m.isError)
+                        .put("files", chatFilesToJson(m.files)))
                 }
                 o.put("messages", msgs)
                 arr.put(o)

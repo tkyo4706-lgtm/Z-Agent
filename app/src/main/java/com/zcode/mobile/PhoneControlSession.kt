@@ -7,11 +7,6 @@ package com.zcode.mobile
 object PhoneControlSession {
     @Volatile private var phoneToolUsed = false
     @Volatile private var stopRequested = false
-    @Volatile private var stopHandler: (() -> Unit)? = null
-
-    fun installStopHandler(handler: (() -> Unit)?) {
-        stopHandler = handler
-    }
 
     /** A new user turn is allowed again after the previous stop. */
     fun beginUserTurn() {
@@ -22,6 +17,8 @@ object PhoneControlSession {
 
     fun onTurnRunningChanged(running: Boolean) {
         if (!running) {
+            // Stopping phone control only lasts for the current model turn.
+            stopRequested = false
             phoneToolUsed = false
             ZcodeAccessibilityService.instance?.hidePhoneControlOverlay()
         }
@@ -36,12 +33,15 @@ object PhoneControlSession {
 
     fun isStopRequested(): Boolean = stopRequested
 
+    /**
+     * Stop phone tools for this turn but leave the model turn running, so the
+     * AI can finish thinking and reply with text. The next user turn resets it.
+     */
     fun requestStop() {
         stopRequested = true
         phoneToolUsed = false
         PhoneAdbShell.cancelCurrentCommand()
         ZcodeAccessibilityService.instance?.hidePhoneControlOverlay()
-        stopHandler?.invoke()
     }
 
     /** Called after the accessibility service (re)connects. */

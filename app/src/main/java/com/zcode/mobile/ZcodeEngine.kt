@@ -18,6 +18,7 @@ import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.UUID
 import java.util.zip.ZipInputStream
 
 data class CliResult(val code: Int, val stdout: String, val stderr: String) {
@@ -374,25 +375,28 @@ class ZcodeEngine(private val context: Context) {
         params.put("thoughtLevel", reasoningLevelFor(settings))
         params.put("mode", settings.mode)
         params.put("persistence", "immediate")
-        if (settings.phoneControl) {
-            val bridge = PhoneBridge.ensureStarted(context)
-            val env = JSONArray().put(JSONObject()
-                .put("name", "ZCODE_PHONE_BRIDGE_FILE")
-                .put("value", bridge.absolutePath))
-            val args = JSONArray()
-                .put("--require")
-                .put(File(engineDir, "android-env.cjs").absolutePath)
-                .put(File(engineDir, "phone-mcp.mjs").absolutePath)
-            val server = JSONObject()
-                .put("name", "phone")
-                .put("scope", "user")
-                .put("command", File(nativeDir, "libdshnode.so").absolutePath)
-                .put("args", args)
-                .put("env", env)
-                .put("alwaysLoad", true)
-                .put("timeoutMs", 45000)
-            params.put("mcpServers", JSONArray().put(server))
+        val bridge = PhoneBridge.ensureStarted(context)
+        val env = JSONArray().put(JSONObject()
+            .put("name", "ZCODE_PHONE_BRIDGE_FILE")
+            .put("value", bridge.absolutePath))
+        if (!settings.phoneControl) {
+            // Keep the always-loaded bridge available for AI file delivery without
+            // exposing phone-control tools while the phone-control switch is off.
+            env.put(JSONObject().put("name", "ZCODE_PHONE_FILE_ONLY").put("value", "1"))
         }
+        val args = JSONArray()
+            .put("--require")
+            .put(File(engineDir, "android-env.cjs").absolutePath)
+            .put(File(engineDir, "phone-mcp.mjs").absolutePath)
+        val server = JSONObject()
+            .put("name", "phone")
+            .put("scope", "user")
+            .put("command", File(nativeDir, "libdshnode.so").absolutePath)
+            .put("args", args)
+            .put("env", env)
+            .put("alwaysLoad", true)
+            .put("timeoutMs", 45000)
+        params.put("mcpServers", JSONArray().put(server))
         val r = request("session/create", params, 90_000)
         if (r.has("error")) throw IOException(errorMessage(r))
         val sid = r.getJSONObject("result").getJSONObject("session").getString("sessionId")
@@ -422,10 +426,55 @@ class ZcodeEngine(private val context: Context) {
         return createSession(settings)
     }
 
-    suspend fun sendMessage(content: String): JSONObject {
+    suspend fun sendMessage(content: String, files: List<ChatFile> = emptyList()): JSONObject {
         val sid = sessionId ?: throw IOException("会话尚未就绪")
         val params = JSONObject().put("sessionId", sid).put("content", content)
+        if (files.isNotEmpty()) {
+            val attachments = JSONArray()
+            for (file in files) {
+                val lowerName = file.name.lowercase()
+                val kind = when {
+                    file.mime.startsWith("image/") || lowerName.endsWith(".png") || lowerName.endsWith(".jpg") ||
+                        lowerName.endsWith(".jpeg") || lowerName.endsWith(".webp") || lowerName.endsWith(".gif") -> "image"
+                    file.mime == "application/pdf" || lowerName.endsWith(".pdf") -> "pdf"
+                    file.mime.startsWith("video/") -> "video"
+                    else -> "file"
+                }
+                attachments.put(JSONObject()
+                    .put("kind", kind)
+                    .put("filename", file.name)
+                    .put("mimeType", file.mime)
+                    .put("sizeBytes", file.size)
+                    .put("localPath", file.path))
+            }
+            params.put("attachments", attachments)
+        }
         return request("session/send", params, 30_000)
+    }
+
+    /**
+     * Send a mid-turn steering message through the v4 command queue. The engine
+     * injects it at the next model step without cancelling the running turn.
+     */
+    suspend fun sendSteer(content: String): JSONObject {
+        val sid = sessionId ?: throw IOException("会话尚未就绪")
+        val commandId = UUID.randomUUID().toString()
+        val payload = JSONObject()
+            .put("text", content)
+            .put("requestedDelivery", "guide")
+            .put("inputOrigin", "mobile")
+        val params = JSONObject()
+            .put("workspace", JSONObject()
+                .put("workspaceKey", "workspace")
+                .put("workspacePath", workspaceDir.absolutePath))
+            .put("inputOrigin", "mobile")
+            .put("commandId", commandId)
+            .put("clientId", "zagent-mobile")
+            .put("sessionId", sid)
+            .put("type", "sendText")
+            .put("payload", payload)
+            .put("issuedAt", System.currentTimeMillis())
+        return request("v4/command", params, 30_000)
     }
 
     suspend fun setMode(mode: String) {

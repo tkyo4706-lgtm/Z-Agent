@@ -1,11 +1,14 @@
 package com.zcode.mobile
 
 import android.app.Activity
+import android.content.Context
 import android.app.role.RoleManager
 import android.content.Intent
+import java.io.File
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -13,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -59,6 +63,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
@@ -563,7 +570,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.15", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.16", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -832,6 +839,9 @@ private fun ChatPage(
 ) {
     val p = LocalZPalette.current
     var input by remember { mutableStateOf("") }
+    LaunchedEffect(vm.composerDraft) {
+        vm.takeComposerDraft()?.let { input = it }
+    }
     val activeSummary = vm.history.firstOrNull { it.isActive }
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -940,6 +950,14 @@ private fun MinimalEmpty(vm: MainViewModel) {
                     if (vm.starting) "正在启动本地引擎…" else vm.engineStatus,
                     fontSize = 11.sp, color = p.muted.copy(alpha = 0.7f),
                 )
+                if (!vm.starting) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { vm.startEngine() },
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, p.border),
+                    ) { Text("启动引擎", fontSize = 12.sp, color = p.text) }
+                }
             }
         }
     }
@@ -949,7 +967,7 @@ private fun MinimalEmpty(vm: MainViewModel) {
 private fun MessageList(vm: MainViewModel) {
     val listState = rememberLazyListState()
     val last = vm.messages.lastOrNull()
-    LaunchedEffect(vm.messages.size, last?.text?.length, last?.reasoning?.length, last?.status) {
+    LaunchedEffect(vm.messages.size, last?.text?.length, last?.reasoning?.length, last?.status, last?.files?.size) {
         if (vm.messages.isNotEmpty()) listState.animateScrollToItem(vm.messages.lastIndex)
     }
     LazyColumn(
@@ -975,18 +993,34 @@ private fun MessageItem(vm: MainViewModel, msg: UiMessage) {
         return
     }
     if (msg.role == "user") {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Surface(
-                shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-                color = p.accent,
-                modifier = Modifier.widthIn(max = 300.dp),
-            ) {
-                SelectionContainer {
-                    Text(
-                        msg.text, color = p.onAccent, fontSize = (15 * scale).sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            if (msg.files.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+                    msg.files.forEach { file -> ChatFileCard(file) }
                 }
+            }
+            if (msg.text.isNotBlank()) {
+                if (msg.files.isNotEmpty()) Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
+                    color = p.accent,
+                    modifier = Modifier.widthIn(max = 300.dp),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            msg.text, color = p.onAccent, fontSize = (15 * scale).sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+            if (msg.status != null) {
+                Text(
+                    msg.status,
+                    fontSize = 10.sp,
+                    color = if (msg.isError) p.err else p.muted,
+                    modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+                )
             }
         }
         return
@@ -1022,8 +1056,79 @@ private fun MessageItem(vm: MainViewModel, msg: UiMessage) {
                     msg.status, fontSize = 11.sp, color = if (msg.isError) p.err else p.muted,
                 )
             }
+            if (msg.files.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    msg.files.forEach { file -> ChatFileCard(file) }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun ChatFileCard(file: ChatFile) {
+    val p = LocalZPalette.current
+    val context = LocalContext.current
+    Surface(
+        onClick = { openChatFile(context, file) },
+        shape = RoundedCornerShape(14.dp),
+        color = p.surface,
+        border = BorderStroke(1.dp, p.border),
+        modifier = Modifier.widthIn(max = 300.dp),
+    ) {
+        Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Description, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(file.name, fontSize = 12.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(formatChatFileSize(file.size), fontSize = 10.sp, color = p.muted)
+            }
+            IconButton(onClick = { shareChatFile(context, file) }, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Share, contentDescription = "分享文件", tint = p.muted, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+private fun formatChatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return "文件"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format("%.1f KB", kb)
+    return String.format("%.1f MB", kb / 1024.0)
+}
+
+private fun openChatFile(context: Context, file: ChatFile) {
+    val f = File(file.path)
+    if (!f.isFile) {
+        Toast.makeText(context, "文件已不存在", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, file.mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "打开文件"))
+    }.onFailure { Toast.makeText(context, it.message ?: "没有可打开此文件的应用", Toast.LENGTH_SHORT).show() }
+}
+
+private fun shareChatFile(context: Context, file: ChatFile) {
+    val f = File(file.path)
+    if (!f.isFile) {
+        Toast.makeText(context, "文件已不存在", Toast.LENGTH_SHORT).show()
+        return
+    }
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = file.mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "分享文件"))
+    }.onFailure { Toast.makeText(context, it.message ?: "分享失败", Toast.LENGTH_SHORT).show() }
 }
 
 @Composable
@@ -1061,6 +1166,10 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
     val p = LocalZPalette.current
     val scale = vm.settings.fontScale
     var textFieldValue by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(input)) }
+    val attachmentRowScroll = rememberScrollState()
+    val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) vm.addChatAttachments(uris)
+    }
     // Keep the external input state and the basic text field in sync.
     if (textFieldValue.text != input) {
         textFieldValue = androidx.compose.ui.text.input.TextFieldValue(input, androidx.compose.ui.text.TextRange(input.length))
@@ -1104,7 +1213,35 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
             }
             ComposerChip(Icons.Rounded.Bolt, modeLabel(vm.settings.active.mode)) { vm.cycleMode() }
             if (vm.settings.phoneControl) ComposerChip(Icons.Rounded.PhoneAndroid, "手机") { vm.go(AppPage.PHONE) }
-            if (!vm.engineReady) ComposerChip(Icons.Rounded.Info, "引擎启动中") { vm.go(AppPage.SETTINGS) }
+            if (!vm.engineReady) ComposerChip(Icons.Rounded.Info, if (vm.starting) "引擎启动中" else "启动引擎") {
+                if (!vm.starting) vm.startEngine()
+            }
+        }
+        if (vm.pendingAttachments.isNotEmpty() || vm.attachingFiles) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(attachmentRowScroll).padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                vm.pendingAttachments.forEach { file ->
+                    Surface(shape = RoundedCornerShape(14.dp), color = p.surface, border = BorderStroke(1.dp, p.border)) {
+                        Row(Modifier.padding(start = 10.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = p.muted, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(file.name, fontSize = 11.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
+                            IconButton(onClick = { vm.removePendingAttachment(file.id) }, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "移除附件", tint = p.muted, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+                if (vm.attachingFiles) {
+                    Text("正在添加文件…", fontSize = 11.sp, color = p.muted)
+                }
+            }
+        }
+        if (vm.attachmentNotice.isNotBlank()) {
+            Text(vm.attachmentNotice, fontSize = 10.sp, color = p.err, modifier = Modifier.padding(bottom = 4.dp))
         }
         Spacer(Modifier.height(4.dp))
         val composerShape = RoundedCornerShape(30.dp)
@@ -1116,6 +1253,12 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
                 Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                IconButton(
+                    onClick = { fileLauncher.launch(arrayOf("*/*")) },
+                    enabled = !vm.running && !vm.attachingFiles && vm.pendingAttachments.size < 9,
+                ) {
+                    Icon(Icons.Rounded.AttachFile, contentDescription = "添加文件或图片", tint = p.muted, modifier = Modifier.size(22.dp))
+                }
                 IconButton(onClick = { launchVoice() }) {
                     Icon(Icons.Rounded.Mic, contentDescription = "语音输入", tint = p.muted, modifier = Modifier.size(22.dp))
                 }
@@ -1132,7 +1275,10 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
                     decorationBox = { inner ->
                         Box {
                             if (input.isBlank()) {
-                                Text("给 Z Agent 发消息…", color = p.muted, fontSize = (15 * scale).sp)
+                                Text(
+                                    if (vm.running) "生成中 · 可直接插话…" else "给 Z Agent 发消息…",
+                                    color = p.muted, fontSize = (15 * scale).sp,
+                                )
                             }
                             inner()
                         }
@@ -1142,17 +1288,37 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
                 if (vm.running) {
                     FilledIconButton(
                         onClick = { vm.stopTurn() },
+                        modifier = Modifier.size(40.dp),
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = p.err),
-                    ) { Icon(Icons.Rounded.Stop, contentDescription = "停止", tint = Color.White) }
+                    ) { Icon(Icons.Rounded.Stop, contentDescription = "停止整轮", tint = Color.White) }
+                    if (input.isNotBlank()) {
+                        Spacer(Modifier.width(4.dp))
+                        FilledIconButton(
+                            onClick = {
+                                if (vm.engineReady) {
+                                    vm.interject(input)
+                                    onInput("")
+                                }
+                            },
+                            enabled = vm.engineReady,
+                            modifier = Modifier.size(40.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = p.accent, contentColor = p.onAccent,
+                                disabledContainerColor = p.surfaceHigh, disabledContentColor = p.muted,
+                            ),
+                        ) { Icon(Icons.Rounded.Send, contentDescription = "插话") }
+                    }
                 } else {
+                    val canSend = vm.engineReady && !vm.attachingFiles &&
+                        (input.isNotBlank() || vm.pendingAttachments.isNotEmpty())
                     FilledIconButton(
                         onClick = {
-                            if (input.isNotBlank() && vm.engineReady) {
+                            if (canSend) {
                                 vm.send(input)
                                 onInput("")
                             }
                         },
-                        enabled = vm.engineReady && input.isNotBlank(),
+                        enabled = canSend,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = p.accent, contentColor = p.onAccent,
                             disabledContainerColor = p.surfaceHigh, disabledContentColor = p.muted,
@@ -1278,11 +1444,20 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.15 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.16 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
-                            Text(vm.engineStatus, fontSize = 11.sp, color = p.muted, maxLines = 1)
+                            Text(
+                                vm.engineStatus, fontSize = 11.sp, color = p.muted, maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!vm.engineReady && !vm.starting) {
+                                TextButton(
+                                    onClick = { vm.startEngine() },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) { Text("启动引擎", fontSize = 11.sp) }
+                            }
                         }
                     }
                 }
@@ -1857,7 +2032,11 @@ private fun PhonePage(vm: MainViewModel) {
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                 )
                 Text(
-                    "AI 调用手机工具时，屏幕顶部会出现“Z Agent 正在操控手机”的悬浮条；点“停止”会立即停止本轮并阻止后续手机工具调用。",
+                    "另有 agent_send_file：AI 可以把工作区文件发到对话里；这个工具不依赖手机操控开关。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(bottom = 4.dp),
+                )
+                Text(
+                    "AI 调用手机工具时，屏幕顶部会出现“Z Agent 正在操控手机”的悬浮条；点“停止操控”只停止本轮的手机工具，AI 仍会继续思考并用文字回复。要停止整轮回复，点输入框里的红色停止键。",
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
@@ -1992,7 +2171,7 @@ private fun PluginsPage(vm: MainViewModel) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = p.accent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("正在读取官方插件目录…", fontSize = 12.sp, color = p.muted)
+                        Text("正在读取插件目录…", fontSize = 12.sp, color = p.muted)
                     }
                 }
             } else {
@@ -2005,13 +2184,43 @@ private fun PluginsPage(vm: MainViewModel) {
                         Surface(shape = RoundedCornerShape(18.dp), color = p.accent.copy(alpha = 0.10f), border = BorderStroke(1.dp, p.accent.copy(alpha = 0.3f))) {
                             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text("官方插件目录", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                                    Text("插件中心", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
                                     Text(
                                         "已安装 ${vm.installedPlugins.size} 个 · 市场可用 ${vm.marketplacePlugins.size} 个。安装或开关插件后，重启引擎生效。",
                                         fontSize = 11.sp, color = p.muted, modifier = Modifier.padding(top = 3.dp),
                                     )
                                 }
                                 TextButton(onClick = { vm.restartEngine() }) { Text("重启引擎", fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                    item {
+                        Surface(shape = RoundedCornerShape(18.dp), color = p.surface, border = BorderStroke(1.dp, p.border)) {
+                            Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                Text("自己写插件", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                                Text(
+                                    "让 AI 用 plugin-creator 技能在工作区 plugins/ 下写源码并生成 marketplace.json；完成后把这本地的市场导进来，再到“市场可安装”里安装。",
+                                    fontSize = 11.sp, color = p.muted, modifier = Modifier.padding(top = 4.dp),
+                                )
+                                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Button(
+                                        onClick = { vm.startPluginCreatorChat() },
+                                        enabled = vm.engineReady && !vm.running && !vm.pluginDevBusy,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                                    ) { Text("让 AI 写插件", fontSize = 12.sp) }
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedButton(
+                                        onClick = { vm.addWorkspacePluginMarket() },
+                                        enabled = vm.engineReady && !vm.pluginDevBusy,
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, p.border),
+                                    ) { Text(if (vm.pluginDevBusy) "处理中…" else "导入工作区市场", fontSize = 12.sp, color = p.text) }
+                                }
+                                Text(
+                                    "源码会出现在工作区的 plugins/ 目录；导入后可在这里的管理列表里安装、启用或更新。",
+                                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp),
+                                )
                             }
                         }
                     }
@@ -2375,7 +2584,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.15 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.16 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

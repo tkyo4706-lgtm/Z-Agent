@@ -44,12 +44,14 @@ object PhoneBridge {
     private const val BRIDGE_FILE = "phone-bridge.json"
     @Volatile private var server: ServerSocket? = null
     @Volatile private var token: String = ""
+    @Volatile private var appContext: Context? = null
 
     fun isRunning(): Boolean = server?.isClosed == false
     fun port(): Int = server?.localPort ?: 0
 
     @Synchronized
     fun ensureStarted(context: Context): File {
+        appContext = context.applicationContext
         val file = File(context.filesDir, BRIDGE_FILE)
         val current = server
         if (current != null && !current.isClosed && file.exists()) return file
@@ -86,7 +88,13 @@ object PhoneBridge {
                 } else {
                     val tool = request.optString("tool")
                     val args = request.optJSONObject("args") ?: JSONObject()
-                    val result = PhoneTools.execute(tool, args, fromBridge = true)
+                    val result = if (tool == AgentFileDelivery.TOOL) {
+                        // File delivery is not phone control: no accessibility or phone-overlay gate.
+                        val ctx = appContext ?: throw PhoneToolException("bridge_unavailable", "文件桥接尚未就绪")
+                        AgentFileDelivery.execute(ctx, args)
+                    } else {
+                        PhoneTools.execute(tool, args, fromBridge = true)
+                    }
                     response.put("ok", true)
                     response.put("result", result)
                 }
@@ -111,7 +119,7 @@ object PhoneTools {
     fun execute(tool: String, args: JSONObject, fromBridge: Boolean = false): JSONObject {
         if (fromBridge) {
             if (PhoneControlSession.isStopRequested()) {
-                throw PhoneToolException("stopped", "用户已停止手机操控")
+                throw PhoneToolException("stopped", "用户已停止本轮的手机操控。请继续思考和用文字回复，但不要再调用手机工具。")
             }
             PhoneControlSession.onPhoneToolUsed()
         }
@@ -277,7 +285,7 @@ class ZcodeAccessibilityService : AccessibilityService() {
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
         val stop = TextView(this).apply {
-            text = "停止"
+            text = "停止操控"
             setTextColor(AndroidColor.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD

@@ -1,6 +1,8 @@
 package com.zcode.mobile
 
 import android.app.Application
+import android.content.Context
+import android.provider.OpenableColumns
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -96,6 +99,7 @@ data class UiMessage(
     val reasoning: String = "",
     val status: String? = null,
     val isError: Boolean = false,
+    val files: List<ChatFile> = emptyList(),
 )
 
 data class FileItem(val name: String, val isDir: Boolean, val path: String)
@@ -131,6 +135,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val engine = ZcodeEngine(app)
     private var nextMsgId = 1L
     private var currentAssistantId: Long? = null
+    private var currentAssistantEngineId: String? = null
+    private var steerSplitPending = false
+    private var steerBaseEngineId: String? = null
 
     var settings by mutableStateOf(store.load()); private set
     val messages = mutableStateListOf<UiMessage>()
@@ -147,6 +154,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var assistantVoicePending by mutableStateOf(false); private set
     var modelPickerRequest by mutableStateOf(0); private set
     private var voiceHandledId = 0
+    var composerDraft by mutableStateOf<String?>(null); private set
+    var pendingAttachments by mutableStateOf(listOf<ChatFile>()); private set
+    var attachingFiles by mutableStateOf(false); private set
+    var attachmentNotice by mutableStateOf(""); private set
 
     private val conversationStore = ConversationStore(app)
     private val conversations = mutableListOf<Conversation>()
@@ -190,6 +201,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var pluginsLoading by mutableStateOf(false); private set
     var pluginsLoaded by mutableStateOf(false); private set
     var pluginNotice by mutableStateOf(""); private set
+    var pluginDevBusy by mutableStateOf(false); private set
 
     // phone control
     var accessibilityEnabled by mutableStateOf(false); private set
@@ -238,6 +250,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             updateRunning(false)
             starting = false
             engineStatus = "引擎已退出 ($code)"
+            clearSteerState()
             updateAssistant { it.copy(status = null) }
             activeConversation?.engineSessionId = null
             if (messages.isNotEmpty()) pendingContextRestore = true
@@ -249,7 +262,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        PhoneControlSession.installStopHandler { stopTurn() }
+        AgentFileDeliverySession.install { file ->
+            val aid = currentAssistantId
+            if (aid != null) {
+                updateAssistant { m ->
+                    if (m.files.any { it.path == file.path || it.name == file.name && it.size == file.size }) m
+                    else m.copy(files = m.files + file)
+                }
+            } else {
+                messages.add(UiMessage(nextMsgId++, "assistant", status = "已发送文件", files = listOf(file)))
+            }
+            saveActiveConversation()
+        }
         runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         runCatching { Shizuku.addBinderDeadListener(shizukuDeadListener) }
         conversations.addAll(conversationStore.load())
@@ -278,6 +302,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val payload = params.optJSONObject("payload") ?: JSONObject()
                 when (type) {
                     "model.streaming" -> {
+                        val engineMessageId = payload.optString("assistantMessageId")
+                        if (engineMessageId.isNotBlank()) {
+                            if (steerSplitPending && engineMessageId != steerBaseEngineId &&
+                                engineMessageId != currentAssistantEngineId
+                            ) {
+                                // The steered input started a new assistant message. Keep the
+                                // previous reply above the user's interjection.
+                                splitAssistantForSteer()
+                            }
+                            currentAssistantEngineId = engineMessageId
+                        }
                         val kind = payload.optString("kind")
                         val delta = payload.optString("delta")
                         if (delta.isEmpty()) return
@@ -302,6 +337,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                         recordTurnUsage(payload)
+                        steerSplitPending = false
+                        steerBaseEngineId = null
                         updateRunning(false)
                         saveActiveConversation()
                     }
@@ -360,6 +397,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun failTurn(message: String) {
+        clearSteerState()
         updateAssistant { m ->
             val base = if (m.text.isBlank()) message else m.text + "\n\n[失败] " + message
             m.copy(text = base, status = null, isError = true)
@@ -400,8 +438,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val conv = activeConversation ?: return
         conv.messages.clear()
         for (m in messages) {
-            if (m.role == "assistant" && m.text.isBlank() && m.reasoning.isBlank()) continue
-            conv.messages.add(StoredMessage(m.role, m.text, m.reasoning, m.isError))
+            if (m.role == "assistant" && m.text.isBlank() && m.reasoning.isBlank() && m.files.isEmpty()) continue
+            conv.messages.add(StoredMessage(m.role, m.text, m.reasoning, m.isError, m.files))
         }
         conv.updatedAt = System.currentTimeMillis()
         if (conv.title.isBlank()) messages.firstOrNull { it.role == "user" }?.let { conv.title = titleFromMessage(it.text) }
@@ -530,6 +568,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         activeConversation = null
         activeConversationId = null
         pendingContextRestore = false
+        clearSteerState()
         messages.clear()
         currentAssistantId = null
         updateRunning(false)
@@ -668,6 +707,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 adbShellStatus = "已连接 ${adbShellBackend}"
             }
         }
+    }
+
+    fun takeComposerDraft(): String? {
+        val draft = composerDraft
+        composerDraft = null
+        return draft
     }
 
     // ---------- navigation ----------
@@ -1039,23 +1084,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(text: String) {
         val content = text.trim()
-        if (content.isEmpty() || !engineReady || running) return
+        val files = pendingAttachments
+        if ((content.isEmpty() && files.isEmpty()) || !engineReady || running || attachingFiles) return
         PhoneControlSession.beginUserTurn()
+        clearSteerState()
         val conv = ensureActiveConversation()
-        if (conv.title.isBlank()) conv.title = titleFromMessage(content)
-        messages.add(UiMessage(nextMsgId++, "user", text = content))
+        val titleSource = content.ifBlank { files.firstOrNull()?.name ?: "新对话" }
+        if (conv.title.isBlank()) conv.title = titleFromMessage(titleSource)
+        messages.add(UiMessage(nextMsgId++, "user", text = content, files = files))
+        val fallbackContent = if (content.isBlank() && files.isNotEmpty()) "请看附件。" else content
         val engineContent = if (pendingContextRestore) {
             pendingContextRestore = false
-            buildRestoreContent(content)
-        } else content
+            buildRestoreContent(fallbackContent)
+        } else fallbackContent
+        pendingAttachments = emptyList()
+        attachmentNotice = ""
         val aid = nextMsgId++
         currentAssistantId = aid
+        currentAssistantEngineId = null
         messages.add(UiMessage(aid, "assistant", status = "正在思考…"))
         updateRunning(true)
         saveActiveConversation()
         viewModelScope.launch {
             try {
-                val response = withContext(Dispatchers.IO) { engine.sendMessage(engineContent) }
+                val response = withContext(Dispatchers.IO) { engine.sendMessage(engineContent, files) }
                 if (response.has("error")) {
                     val msg = response.optJSONObject("error")?.optString("message") ?: "引擎拒绝了请求"
                     failTurn(msg)
@@ -1069,6 +1121,153 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Copy picked documents into private chat storage and attach them to the draft message. */
+    fun addChatAttachments(uris: List<android.net.Uri>) {
+        if (uris.isEmpty() || running) return
+        attachmentNotice = ""
+        viewModelScope.launch {
+            attachingFiles = true
+            val added = ArrayList<ChatFile>()
+            val errors = ArrayList<String>()
+            val app = getApplication<Application>()
+            val dir = File(app.filesDir, "chat-files").apply { mkdirs() }
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    if (pendingAttachments.size + added.size >= 9) {
+                        errors.add("每条消息最多 9 个附件")
+                        break
+                    }
+                    runCatching { copyAttachmentToChatFiles(app, uri, dir) }
+                        .onSuccess { file -> if (file != null) added.add(file) }
+                        .onFailure { e -> errors.add("${uri.lastPathSegment ?: "文件"}：${e.message ?: "读取失败"}") }
+                }
+            }
+            if (added.isNotEmpty()) pendingAttachments = pendingAttachments + added
+            attachmentNotice = errors.joinToString("；")
+            attachingFiles = false
+        }
+    }
+
+    fun removePendingAttachment(id: String) {
+        val file = pendingAttachments.firstOrNull { it.id == id } ?: return
+        pendingAttachments = pendingAttachments.filterNot { it.id == id }
+        // Only delete our private copy; the original picked file is never touched.
+        runCatching { File(file.path).delete() }
+    }
+
+    private fun copyAttachmentToChatFiles(context: Context, uri: android.net.Uri, dir: File): ChatFile? {
+        val resolver = context.contentResolver
+        var displayName = "file"
+        var declaredSize = -1L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (ni >= 0) displayName = c.getString(ni).orEmpty().ifBlank { "file" }
+                    val si = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (si >= 0 && !c.isNull(si)) declaredSize = c.getLong(si)
+                }
+            }
+        }
+        val maxBytes = 200L * 1024 * 1024
+        if (declaredSize > maxBytes) throw IOException("文件超过 200 MB")
+        val safe = sanitizeFileName(displayName)
+        val target = File(dir, "${UUID.randomUUID()}-$safe")
+        try {
+            val input = resolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+            input.use { src -> target.outputStream().use { dst -> src.copyTo(dst) } }
+        } catch (e: Exception) {
+            target.delete()
+            throw e
+        }
+        if (target.length() > maxBytes) {
+            target.delete()
+            throw IOException("文件超过 200 MB")
+        }
+        val name = displayName.ifBlank { safe }
+        val mime = resolver.getType(uri) ?: guessChatMime(name)
+        return ChatFile(
+            name = name,
+            path = target.absolutePath,
+            mime = mime,
+            size = target.length(),
+        )
+    }
+
+    /**
+     * Send a message while the current turn is still running. The engine
+     * injects it as a guide input at the next model step without stopping the turn.
+     */
+    fun interject(text: String) {
+        val content = text.trim()
+        if (content.isEmpty() || !engineReady || !running) return
+        val userMsgId = nextMsgId++
+        messages.add(UiMessage(userMsgId, "user", text = content, status = "正在插话…"))
+        if (!steerSplitPending) {
+            steerSplitPending = true
+            steerBaseEngineId = currentAssistantEngineId
+        }
+        saveActiveConversation()
+        viewModelScope.launch {
+            try {
+                val response = withContext(Dispatchers.IO) { engine.sendSteer(content) }
+                val result = response.optJSONObject("result")
+                if (response.has("error") || result == null) {
+                    val msg = response.optJSONObject("error")?.optString("message")
+                        ?.ifBlank { null } ?: "引擎拒绝了插话"
+                    markSteerFailed(userMsgId, msg)
+                } else {
+                    updateMessage(userMsgId) { it.copy(status = "已插话") }
+                    saveActiveConversation()
+                }
+            } catch (e: Exception) {
+                markSteerFailed(userMsgId, e.message ?: "插话请求失败")
+            }
+        }
+    }
+
+    private fun markSteerFailed(userMsgId: Long, reason: String) {
+        updateMessage(userMsgId) { it.copy(status = "插话失败：$reason", isError = true) }
+        // Only clear the split flag while this interjection is still the pending one.
+        if (steerSplitPending) {
+            steerSplitPending = false
+            steerBaseEngineId = null
+        }
+        saveActiveConversation()
+    }
+
+    private fun clearSteerState() {
+        steerSplitPending = false
+        steerBaseEngineId = null
+        currentAssistantEngineId = null
+    }
+
+    private fun splitAssistantForSteer() {
+        val oldId = currentAssistantId
+        if (oldId != null) {
+            val idx = messages.indexOfFirst { it.id == oldId && it.role == "assistant" }
+            if (idx >= 0) {
+                val old = messages[idx]
+                if (old.text.isBlank() && old.reasoning.isBlank()) {
+                    messages.removeAt(idx)
+                } else {
+                    messages[idx] = old.copy(status = null)
+                }
+            }
+        }
+        val newId = nextMsgId++
+        currentAssistantId = newId
+        currentAssistantEngineId = null
+        steerSplitPending = false
+        steerBaseEngineId = null
+        messages.add(UiMessage(newId, "assistant", status = "正在思考…"))
+    }
+
+    private fun updateMessage(id: Long, transform: (UiMessage) -> UiMessage) {
+        val idx = messages.indexOfFirst { it.id == id }
+        if (idx >= 0) messages[idx] = transform(messages[idx])
+    }
+
     private fun updateRunning(value: Boolean) {
         if (running == value) return
         running = value
@@ -1077,6 +1276,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopTurn() {
         if (!running) return
+        clearSteerState()
         updateRunning(false)
         PhoneAdbShell.cancelCurrentCommand()
         updateAssistant { it.copy(status = "已停止") }
@@ -1090,6 +1290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         activeConversation = null
         activeConversationId = null
         pendingContextRestore = false
+        clearSteerState()
         messages.clear()
         currentAssistantId = null
         updateRunning(false)
@@ -1127,7 +1328,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pendingContextRestore = false
         messages.clear()
         conv.messages.forEach { m ->
-            messages.add(UiMessage(nextMsgId++, m.role, m.text, m.reasoning, null, m.isError))
+            messages.add(UiMessage(nextMsgId++, m.role, m.text, m.reasoning, null, m.isError, m.files))
         }
         currentAssistantId = null
         updateRunning(false)
@@ -1399,6 +1600,107 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         "disable" -> "禁用"
         "update" -> "更新"
         else -> action
+    }
+
+    /** Start a new chat with a plugin-authoring prompt ready to edit. */
+    fun startPluginCreatorChat() {
+        if (running) {
+            pluginNotice = "AI 正在回复中，先停止当前对话再开始写插件。"
+            return
+        }
+        if (!engineReady) {
+            pluginNotice = "引擎还没就绪，请稍后再试。"
+            return
+        }
+        newChat()
+        composerDraft = "我想写一个 ZCode 插件。请先问我想让这个插件做什么；然后使用 plugin-creator 技能，在我的工作区 plugins/ 下创建插件源码和 marketplace.json（真实实现并自检验证，不要只给示例）。完成后告诉我插件名称、版本和用途，并直接告诉我在 Z Agent 插件页点“导入工作区市场”再安装，不要让我找 Desktop 的添加市场入口。"
+        pluginNotice = "已新建插件对话，输入框里已准备好提示词；可以按你的想法修改后发送。"
+        resetToChat()
+    }
+
+    /** Add the workspace's dev plugin marketplace, or refresh it if already registered. */
+    fun addWorkspacePluginMarket() {
+        if (pluginDevBusy) return
+        pluginDevBusy = true
+        pluginNotice = "正在查找工作区插件市场…"
+        viewModelScope.launch {
+            try {
+                val marketFile = findWorkspaceMarket()
+                if (marketFile == null) {
+                    pluginNotice = "没有找到工作区插件市场。先点“让 AI 写插件”，它会在工作区 plugins/ 下生成 marketplace.json。"
+                    return@launch
+                }
+                val root = if (marketFile.parentFile?.name == ".claude-plugin") marketFile.parentFile!!.parentFile!!
+                else marketFile.parentFile!!
+                val rootPath = root.canonicalPath
+                val existingName = withContext(Dispatchers.IO) { findRegisteredMarket(root) }
+                if (existingName != null) {
+                    pluginNotice = "本地市场“${existingName}”已存在，正在刷新…"
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { engine.runCli(listOf("plugins", "marketplace", "update", existingName), 120_000) }.getOrNull()
+                    }
+                    pluginNotice = if (result?.code == 0) {
+                        "已刷新本地插件市场“${existingName}”。如果插件已安装，可在“已安装”里点更新。"
+                    } else {
+                        "刷新本地市场失败" + (result?.let { "（退出码 ${it.code}）\n${localizePluginText(it.text.trim()).takeLast(700)}" } ?: "")
+                    }
+                    loadPlugins()
+                    return@launch
+                }
+                pluginNotice = "正在添加本地插件市场：$rootPath"
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { engine.runCli(listOf("plugins", "marketplace", "add", rootPath, "--json"), 120_000) }.getOrNull()
+                }
+                if (result == null) {
+                    pluginNotice = "导入失败：无法运行插件命令。"
+                    return@launch
+                }
+                if (result.code == 0) {
+                    val marketName = runCatching {
+                        JSONObject(extractJsonObject(result.stdout) ?: "{}").optString("name")
+                    }.getOrDefault("")
+                    pluginNotice = "已添加本地插件市场" + (if (marketName.isNotBlank()) "“$marketName”" else "") +
+                        "。现在可在“市场可安装”里安装刚写的插件。"
+                    loadPlugins()
+                } else {
+                    pluginNotice = ("导入失败（退出码 ${result.code}）\n" + localizePluginText(result.text.trim())).takeLast(1500)
+                }
+            } finally {
+                pluginDevBusy = false
+            }
+        }
+    }
+
+    private fun findWorkspaceMarket(): File? {
+        val candidates = listOf(
+            File(workspaceDir, "plugins/marketplace.json"),
+            File(workspaceDir, "plugins/.claude-plugin/marketplace.json"),
+            File(workspaceDir, "marketplace.json"),
+            File(workspaceDir, ".claude-plugin/marketplace.json"),
+        )
+        return candidates.firstOrNull { it.isFile }
+    }
+
+    /** Return the registered market name whose source is this local directory. */
+    private fun findRegisteredMarket(root: File): String? {
+        val result = runCatching { engine.runCli(listOf("plugins", "marketplace", "list", "--json"), 30_000) }.getOrNull() ?: return null
+        if (result.code != 0) return null
+        val text = result.stdout
+        val start = text.indexOf('[')
+        val end = text.lastIndexOf(']')
+        if (start < 0 || end <= start) return null
+        return runCatching {
+            val arr = JSONArray(text.substring(start, end + 1))
+            val canonical = root.canonicalPath
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val path = o.optJSONObject("source")?.optString("path").orEmpty()
+                if (path.isNotBlank() && File(path).canonicalPath == canonical) {
+                    return@runCatching o.optString("name").ifBlank { o.optString("id") }.ifBlank { path }
+                }
+            }
+            null
+        }.getOrNull()
     }
 
     // ---------- phone control ----------
