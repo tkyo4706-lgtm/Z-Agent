@@ -104,6 +104,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -570,7 +572,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.16", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.17", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1164,11 +1166,21 @@ private fun ReasoningBlock(id: Long, reasoning: String) {
 @Composable
 private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = Modifier, hazeState: HazeState? = null, onInput: (String) -> Unit) {
     val p = LocalZPalette.current
+    val context = LocalContext.current
     val scale = vm.settings.fontScale
     var textFieldValue by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(input)) }
     val attachmentRowScroll = rememberScrollState()
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.addChatAttachments(uris)
+    }
+    val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) vm.addChatAttachments(uris)
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) cameraUri?.let { vm.addChatAttachments(listOf(it)) }
+        cameraUri = null
     }
     // Keep the external input state and the basic text field in sync.
     if (textFieldValue.text != input) {
@@ -1253,11 +1265,44 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
                 Modifier.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                IconButton(
-                    onClick = { fileLauncher.launch(arrayOf("*/*")) },
-                    enabled = !vm.running && !vm.attachingFiles && vm.pendingAttachments.size < 9,
-                ) {
-                    Icon(Icons.Rounded.AttachFile, contentDescription = "添加文件或图片", tint = p.muted, modifier = Modifier.size(22.dp))
+                Box {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        enabled = !vm.running && !vm.attachingFiles && vm.pendingAttachments.size < 9,
+                    ) {
+                        Icon(Icons.Rounded.AttachFile, contentDescription = "添加文件或图片", tint = p.muted, modifier = Modifier.size(22.dp))
+                    }
+                    DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("相册") },
+                            onClick = {
+                                showAttachMenu = false
+                                imageLauncher.launch("image/*")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("拍照") },
+                            onClick = {
+                                showAttachMenu = false
+                                runCatching {
+                                    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+                                    val f = File(dir, "capture-${System.currentTimeMillis()}.jpg").apply { createNewFile() }
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
+                                    cameraUri = uri
+                                    cameraLauncher.launch(uri)
+                                }.onFailure {
+                                    Toast.makeText(context, it.message ?: "无法打开相机", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("文件") },
+                            onClick = {
+                                showAttachMenu = false
+                                fileLauncher.launch(arrayOf("*/*"))
+                            },
+                        )
+                    }
                 }
                 IconButton(onClick = { launchVoice() }) {
                     Icon(Icons.Rounded.Mic, contentDescription = "语音输入", tint = p.muted, modifier = Modifier.size(22.dp))
@@ -1444,7 +1489,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.16 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.17 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2149,14 +2194,22 @@ private fun PhonePage(vm: MainViewModel) {
 private fun PluginsPage(vm: MainViewModel) {
     val p = LocalZPalette.current
     LaunchedEffect(Unit) { if (!vm.pluginsLoaded && !vm.pluginsLoading) vm.loadPlugins() }
+    var pluginScope by remember { mutableStateOf("all") }
+    fun matchesScope(plugin: PluginInfo): Boolean = when (pluginScope) {
+        "official" -> plugin.publisherType == "official"
+        "community" -> plugin.publisherType == "community"
+        "personal" -> plugin.publisherType == "personal"
+        else -> true
+    }
     val installedIds = vm.installedPlugins.map { it.id }.toSet()
-    val market = vm.marketplacePlugins.filter { it.id !in installedIds }
+    val installed = vm.installedPlugins.filter(::matchesScope)
+    val market = vm.marketplacePlugins.filter { it.id !in installedIds && matchesScope(it) }
     PageScaffold(
         "插件市场", vm,
         actions = {
             GlassIconButton(
                 Icons.Rounded.Refresh, "刷新插件市场",
-                onClick = { vm.loadPlugins() }, enabled = !vm.pluginsLoading,
+                onClick = { vm.loadPlugins(forceRefresh = true) }, enabled = !vm.pluginsLoading,
             )
         },
     ) {
@@ -2180,6 +2233,18 @@ private fun PluginsPage(vm: MainViewModel) {
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PluginScopeChip("全部", pluginScope == "all") { pluginScope = "all" }
+                            PluginScopeChip("官方", pluginScope == "official") { pluginScope = "official" }
+                            PluginScopeChip("社区", pluginScope == "community") { pluginScope = "community" }
+                            PluginScopeChip("个人", pluginScope == "personal") { pluginScope = "personal" }
+                        }
+                    }
                     item {
                         Surface(shape = RoundedCornerShape(18.dp), color = p.accent.copy(alpha = 0.10f), border = BorderStroke(1.dp, p.accent.copy(alpha = 0.3f))) {
                             Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2225,15 +2290,19 @@ private fun PluginsPage(vm: MainViewModel) {
                         }
                     }
                     item { PluginSectionLabel("已安装") }
-                    if (vm.installedPlugins.isEmpty()) {
-                        item { Text("没有已安装的插件。", fontSize = 12.sp, color = p.muted, modifier = Modifier.padding(8.dp)) }
+                    if (installed.isEmpty()) {
+                        item { Text("没有已安装的匹配插件。", fontSize = 12.sp, color = p.muted, modifier = Modifier.padding(8.dp)) }
                     }
-                    items(vm.installedPlugins, key = { "i_${it.id}" }) { plugin -> PluginCard(vm, plugin, true) }
+                    items(installed, key = { "i_${it.id}" }) { plugin -> PluginCard(vm, plugin, true) }
                     item { PluginSectionLabel("市场可安装") }
                     if (market.isEmpty()) {
                         item {
                             Text(
-                                if (vm.pluginsLoading) "正在加载…" else "市场里暂时没有更多可安装插件。",
+                                if (vm.pluginsLoading) "正在加载…" else when (pluginScope) {
+                                    "community" -> "暂无社区插件，或社区目录还未刷新完成。"
+                                    "personal" -> "还没有个人市场或本地插件。"
+                                    else -> "市场里暂时没有更多可安装插件。"
+                                },
                                 fontSize = 12.sp, color = p.muted, modifier = Modifier.padding(8.dp),
                             )
                         }
@@ -2243,6 +2312,25 @@ private fun PluginsPage(vm: MainViewModel) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PluginScopeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val p = LocalZPalette.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (selected) p.accent else p.surface,
+        border = BorderStroke(1.dp, if (selected) p.accent else p.border),
+    ) {
+        Text(
+            label,
+            color = if (selected) p.onAccent else p.text,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
     }
 }
 
@@ -2270,6 +2358,10 @@ private fun PluginCard(vm: MainViewModel, plugin: PluginInfo, installed: Boolean
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                 if (plugin.skills > 0) Text("技能 ${plugin.skills}  ", fontSize = 10.sp, color = p.muted)
                 if (plugin.mcp > 0) Text("MCP ${plugin.mcp}  ", fontSize = 10.sp, color = p.muted)
+                when (plugin.publisherType) {
+                    "community" -> Text("社区  ", fontSize = 10.sp, color = p.accent)
+                    "personal" -> Text("个人  ", fontSize = 10.sp, color = p.accent)
+                }
                 if (plugin.marketplace.isNotBlank()) Text(marketplaceLabel(plugin.marketplace), fontSize = 10.sp, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.weight(1f))
                 if (installed) {
@@ -2584,7 +2676,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.16 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.17 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

@@ -117,6 +117,7 @@ data class PluginInfo(
     val source: String,
     val skills: Int,
     val mcp: Int,
+    val publisherType: String = "",
 )
 
 private data class ProviderTestOutcome(val message: String, val models: List<String>)
@@ -202,6 +203,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var pluginsLoaded by mutableStateOf(false); private set
     var pluginNotice by mutableStateOf(""); private set
     var pluginDevBusy by mutableStateOf(false); private set
+    @Volatile private var officialPublisherTypes: Map<String, String> = emptyMap()
 
     // phone control
     var accessibilityEnabled by mutableStateOf(false); private set
@@ -1137,6 +1139,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         errors.add("每条消息最多 9 个附件")
                         break
                     }
+                    val heldBytes = pendingAttachments.sumOf { it.size } + added.sumOf { it.size }
+                    if (heldBytes >= 400L * 1024 * 1024) {
+                        errors.add("单条消息附件总大小上限 400 MB")
+                        break
+                    }
                     runCatching { copyAttachmentToChatFiles(app, uri, dir) }
                         .onSuccess { file -> if (file != null) added.add(file) }
                         .onFailure { e -> errors.add("${uri.lastPathSegment ?: "文件"}：${e.message ?: "读取失败"}") }
@@ -1186,6 +1193,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val name = displayName.ifBlank { safe }
         val mime = resolver.getType(uri) ?: guessChatMime(name)
+        if (mime.startsWith("image/") && target.length() > 20L * 1024 * 1024) {
+            target.delete()
+            throw IOException("图片超过 20 MB")
+        }
         return ChatFile(
             name = name,
             path = target.absolutePath,
@@ -1514,11 +1525,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- plugins ----------
 
-    fun loadPlugins() {
+    fun loadPlugins(forceRefresh: Boolean = false) {
         if (pluginsLoading) return
         pluginsLoading = true
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { engine.runCli(listOf("plugins", "list", "--json", "--available"), 120_000) }.getOrNull() }
+            val app = getApplication<Application>()
+            val prefs = app.getSharedPreferences("zcode_plugin_catalog", Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val last = prefs.getLong("refreshed_at", 0L)
+            val firstRun = last == 0L
+            val stale = now - last > 6L * 60L * 60L * 1000L
+            val fetched = withContext(Dispatchers.IO) {
+                var refreshFailed = false
+                if (forceRefresh || firstRun || stale) {
+                    // Manual refresh refreshes every configured market (including the
+                    // bundled Claude Code community source). Automatic refresh only
+                    // pulls the ZCode official marketplace, which also contains the
+                    // community segment.
+                    val refreshAll = forceRefresh || firstRun
+                    val args = if (refreshAll) listOf("plugins", "marketplace", "update")
+                    else listOf("plugins", "marketplace", "update", "zcode-plugins-official")
+                    val update = runCatching { engine.runCli(args, 60_000) }.getOrNull()
+                    if (update?.code == 0) prefs.edit().putLong("refreshed_at", now).apply()
+                    else refreshFailed = true
+                }
+                val types = fetchOfficialPublisherTypes()
+                if (types.isNotEmpty()) officialPublisherTypes = types
+                val list = runCatching { engine.runCli(listOf("plugins", "list", "--json", "--available"), 120_000) }.getOrNull()
+                Triple(list, refreshFailed, types.isNotEmpty())
+            }
+            val result = fetched.first
+            val refreshFailed = fetched.second
             if (result == null) {
                 pluginNotice = "插件目录读取失败"
             } else {
@@ -1536,10 +1573,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             val msgs = (0 until minOf(diags.length(), 3)).mapNotNull { diags.optJSONObject(it)?.optString("message")?.ifBlank { null }?.let { localizePluginText(it) } }
                             if (msgs.isNotEmpty()) pluginNotice = "插件诊断：" + msgs.joinToString("；")
                         }
+                        if (pluginNotice.isBlank() && refreshFailed) {
+                            pluginNotice = "社区目录刷新失败，当前显示的是缓存列表；可点右上角重新刷新。"
+                        }
                     }.onFailure { pluginNotice = "解析插件目录失败：${it.message}"; }
                 }
             }
             pluginsLoading = false
+        }
+    }
+
+    /** Fetch ZCode's publisherType map so official and community plugins can be shown separately. */
+    private fun fetchOfficialPublisherTypes(): Map<String, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL("https://cdn-zcode.z.ai/zcode/official-plugin/marketplace.json").openConnection() as HttpURLConnection
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 15_000
+            conn.setRequestProperty("Accept", "application/json")
+            if (conn.responseCode !in 200..299) return emptyMap()
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(text).optJSONArray("plugins") ?: return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("name")
+                if (name.isNotBlank()) {
+                    out[name] = o.optString("publisherType", "official").ifBlank { "official" }
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -1570,6 +1637,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 source = o.optString("source"),
                 skills = o.optInt("skillCount", 0),
                 mcp = mcp,
+                publisherType = when (val market = o.optString("marketplace")) {
+                    "zcode-plugins-official" -> officialPublisherTypes[rawName] ?: "official"
+                    "", "local" -> "official"
+                    else -> "personal"
+                },
             ))
         }
         return out
