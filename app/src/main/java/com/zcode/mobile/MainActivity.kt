@@ -563,7 +563,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.14", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.15", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1278,7 +1278,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.14 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.15 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -1731,6 +1731,9 @@ private fun PhonePage(vm: MainViewModel) {
     val roleManager = remember { context.getSystemService(RoleManager::class.java) }
     val roleAvailable = remember { roleManager?.isRoleAvailable(RoleManager.ROLE_ASSISTANT) == true }
     var assistantRole by remember { mutableStateOf(roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true) }
+    var adbPairCode by remember { mutableStateOf("") }
+    var adbPairPort by remember { mutableStateOf("") }
+    var adbConnectPort by remember { mutableStateOf("") }
     val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         assistantRole = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
     }
@@ -1741,6 +1744,7 @@ private fun PhonePage(vm: MainViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 vm.refreshPhoneState()
+                vm.refreshAdbShellState()
                 assistantRole = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
             }
         }
@@ -1749,6 +1753,7 @@ private fun PhonePage(vm: MainViewModel) {
     }
     LaunchedEffect(Unit) {
         vm.refreshPhoneState()
+        vm.refreshAdbShellState()
         assistantRole = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
     }
     PageScaffold("手机操控与助手", vm) {
@@ -1848,11 +1853,108 @@ private fun PhonePage(vm: MainViewModel) {
                     }
                 }
                 Text(
-                    "工具：phone_screen · phone_tap · phone_swipe · phone_input_text · phone_tap_text · phone_press_key · phone_open_app · phone_list_apps · phone_current_app · phone_screenshot",
+                    "工具：phone_screen · phone_tap · phone_swipe · phone_input_text · phone_tap_text · phone_press_key · phone_open_app · phone_list_apps · phone_current_app · phone_screenshot · phone_android_shell",
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                 )
                 Text(
                     "AI 调用手机工具时，屏幕顶部会出现“Z Agent 正在操控手机”的悬浮条；点“停止”会立即停止本轮并阻止后续手机工具调用。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
+            SectionCard("ADB 访问（Android Shell）") {
+                Text(
+                    "连接后模型可以用 phone_android_shell 在本机执行 Android sh 命令，不是 Ubuntu bash；需要先开启上面的「向模型提供手机操控工具」。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp),
+                )
+                Text(
+                    if (vm.adbShellReady) "当前通道：${vm.adbShellBackend}" else "当前通道：未连接",
+                    fontSize = 12.sp, color = if (vm.adbShellReady) p.good else p.muted,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Text(
+                    vm.adbShellStatus,
+                    fontSize = 10.sp, color = if (vm.adbShellReady) p.muted else p.muted,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                )
+                HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 8.dp))
+                Text("Shizuku", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                Text(
+                    "先安装并启动 Shizuku；点“连接 Shizuku”时会请求授权，然后在 shell/root 身份下运行手机命令。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 2.dp),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) {
+                    Button(
+                        onClick = { vm.connectShizukuShell() },
+                        enabled = !vm.adbShellBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                    ) { Text(if (vm.adbShellBusy) "处理中…" else "连接 Shizuku", fontSize = 12.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { vm.disconnectAdbShell() },
+                        enabled = !vm.adbShellBusy && (vm.adbShellReady || vm.adbShellStatus != "ADB 未连接"),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, p.border),
+                    ) { Text("断开 ADB", fontSize = 12.sp, color = p.text) }
+                }
+                HorizontalDivider(color = p.border, modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    "AI 调用 phone_android_shell 时同样需要开启无障碍服务，用于显示顶部操控提示和停止按钮。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 4.dp),
+                )
+                Text("直接 ADB（无线调试）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                Text(
+                    "打开系统开发者选项 → 无线调试，开启后点“使用配对码配对设备”。填六位配对码和弹窗里的配对端口，再填无线调试页面显示的本机连接端口；连接端口通常与配对端口不同。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 2.dp),
+                )
+                OutlinedTextField(
+                    value = adbPairCode,
+                    onValueChange = { adbPairCode = it.filter(Char::isDigit).take(6) },
+                    label = { Text("配对码（6 位）", fontSize = 10.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = adbPairPort,
+                        onValueChange = { adbPairPort = it.filter(Char::isDigit).take(5) },
+                        label = { Text("配对端口", fontSize = 10.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = adbConnectPort,
+                        onValueChange = { adbConnectPort = it.filter(Char::isDigit).take(5) },
+                        label = { Text("连接端口", fontSize = 10.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)) {
+                    Button(
+                        onClick = { vm.pairAndConnectDirectAdb(adbPairCode, adbPairPort, adbConnectPort) },
+                        enabled = !vm.adbShellBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                    ) { Text(if (vm.adbShellBusy) "处理中…" else "配对并连接", fontSize = 12.sp) }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = { vm.connectDirectAdb(adbConnectPort) },
+                        enabled = !vm.adbShellBusy && adbConnectPort.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, p.border),
+                    ) { Text("仅连接（已配对）", fontSize = 12.sp, color = p.text) }
+                }
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    contentPadding = PaddingValues(0.dp),
+                ) { Text("打开开发者选项", fontSize = 11.sp) }
+                Text(
+                    "连接只使用本机无线调试端口（127.0.0.1）；配对码不会保存。连接失败时请重新打开配对弹窗并确认两个端口。",
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
@@ -2273,7 +2375,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.14 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.15 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

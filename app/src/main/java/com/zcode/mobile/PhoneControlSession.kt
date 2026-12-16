@@ -39,6 +39,7 @@ object PhoneControlSession {
     fun requestStop() {
         stopRequested = true
         phoneToolUsed = false
+        PhoneAdbShell.cancelCurrentCommand()
         ZcodeAccessibilityService.instance?.hidePhoneControlOverlay()
         stopHandler?.invoke()
     }

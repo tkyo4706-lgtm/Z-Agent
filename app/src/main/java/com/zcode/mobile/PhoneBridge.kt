@@ -70,7 +70,7 @@ object PhoneBridge {
 
     private fun handle(sock: Socket) {
         try {
-            sock.soTimeout = 20_000
+            sock.soTimeout = 45_000
             val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
             val writer = sock.getOutputStream().bufferedWriter(Charsets.UTF_8)
             val line = reader.readLine()
@@ -114,6 +114,31 @@ object PhoneTools {
                 throw PhoneToolException("stopped", "用户已停止手机操控")
             }
             PhoneControlSession.onPhoneToolUsed()
+        }
+        if (tool == "phone_android_shell") {
+            if (fromBridge && ZcodeAccessibilityService.instance == null) {
+                throw PhoneToolException(
+                    "accessibility_off",
+                    "使用 Android Shell 需要开启无障碍服务，以显示“正在操控手机”提示和停止按钮。"
+                )
+            }
+            val command = args.optString("command")
+            if (command.isBlank()) throw PhoneToolException("bad_args", "command 不能为空")
+            val timeoutMs = args.optInt("timeoutMs", 15_000)
+            val result = runCatching { PhoneAdbShell.execute(command, timeoutMs) }
+                .getOrElse { throw PhoneToolException("adb_shell_failed", it.message ?: "ADB Shell 执行失败") }
+            val text = buildString {
+                append("exitCode=").append(result.exitCode ?: -1)
+                if (result.timedOut) append(" timedOut=true")
+                result.uid?.let { append(" uid=").append(it) }
+                appendLine()
+                if (result.stdout.isNotEmpty()) append("stdout:\n").append(result.stdout)
+                if (result.stderr.isNotEmpty()) {
+                    if (isNotEmpty() && !endsWith("\n")) appendLine()
+                    append("stderr:\n").append(result.stderr)
+                }
+            }.take(70_000)
+            return JSONObject().put("text", text)
         }
         val svc = ZcodeAccessibilityService.instance
             ?: throw PhoneToolException("accessibility_off", "无障碍服务未开启。请在 Z Agent 手机版 → 手机 → 开启无障碍，然后重试。")

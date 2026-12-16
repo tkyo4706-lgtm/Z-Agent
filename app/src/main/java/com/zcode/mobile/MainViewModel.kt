@@ -1,6 +1,9 @@
 package com.zcode.mobile
 
 import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
@@ -21,6 +24,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import rikka.shizuku.Shizuku
 
 private val pluginNamesZh = mapOf(
     "visualize" to "交互视图",
@@ -120,6 +124,8 @@ private data class ReleaseInfo(
     val assetUrl: String,
 )
 
+private const val SHIZUKU_SHELL_REQUEST_CODE = 9201
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SettingsStore(app)
     private val engine = ZcodeEngine(app)
@@ -191,8 +197,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var phoneBusy by mutableStateOf(false); private set
     var phoneDump by mutableStateOf(""); private set
     var phoneNotice by mutableStateOf(""); private set
+    var adbShellReady by mutableStateOf(false); private set
+    var adbShellBusy by mutableStateOf(false); private set
+    var adbShellBackend by mutableStateOf(""); private set
+    var adbShellStatus by mutableStateOf("ADB 未连接"); private set
 
     val workspaceDir: File get() = engine.workspaceDir
+
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { code, result ->
+        if (code == SHIZUKU_SHELL_REQUEST_CODE) {
+            adbShellBusy = false
+            if (result == PackageManager.PERMISSION_GRANTED) {
+                adbShellStatus = "Shizuku 已授权，正在连接…"
+                connectShizukuShell()
+            } else {
+                adbShellStatus = "Shizuku 授权被拒绝"
+            }
+        }
+    }
+
+    private val shizukuDeadListener = Shizuku.OnBinderDeadListener {
+        if (adbShellBackend == "Shizuku") {
+            PhoneAdbShell.disconnect()
+            Handler(Looper.getMainLooper()).post {
+                adbShellReady = false
+                adbShellBusy = false
+                adbShellBackend = ""
+                adbShellStatus = "Shizuku 连接已断开"
+            }
+        }
+    }
 
     private val listener = object : ZcodeEngine.Listener {
         override fun onNotification(method: String, params: JSONObject) {
@@ -216,6 +250,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         PhoneControlSession.installStopHandler { stopTurn() }
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
+        runCatching { Shizuku.addBinderDeadListener(shizukuDeadListener) }
         conversations.addAll(conversationStore.load())
         refreshHistory()
         loadFiles("")
@@ -522,6 +558,116 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings = settings.copy(phoneControl = enabled)
         store.save(settings)
         phoneNotice = if (enabled) "已启用。点“新对话”或“重启引擎”后，模型会收到手机操控工具。" else "已关闭。点“新对话”或“重启引擎”后，模型不再收到手机操控工具。"
+    }
+
+    // ---------- ADB shell (Shizuku / direct ADB) ----------
+
+    fun connectShizukuShell() {
+        if (adbShellBusy) return
+        if (!PhoneAdbShell.isShizukuRunning()) {
+            adbShellReady = false
+            adbShellBackend = ""
+            adbShellStatus = "Shizuku 未运行：请先安装并启动 Shizuku"
+            return
+        }
+        if (!PhoneAdbShell.isShizukuGranted()) {
+            adbShellBusy = true
+            adbShellStatus = "正在请求 Shizuku 授权…"
+            PhoneAdbShell.requestShizukuPermission(SHIZUKU_SHELL_REQUEST_CODE)
+            return
+        }
+        adbShellBusy = true
+        adbShellStatus = "正在连接 Shizuku…"
+        viewModelScope.launch {
+            val result = PhoneAdbShell.connectShizuku(getApplication())
+            adbShellBusy = false
+            result.onSuccess { identity ->
+                adbShellReady = true
+                adbShellBackend = "Shizuku"
+                adbShellStatus = "已连接 Shizuku · $identity"
+            }.onFailure { error ->
+                adbShellReady = false
+                adbShellBackend = ""
+                adbShellStatus = "连接 Shizuku 失败：${error.message ?: "未知错误"}"
+            }
+        }
+    }
+
+    fun pairAndConnectDirectAdb(pairingCode: String, pairingPortText: String, connectPortText: String) {
+        if (adbShellBusy) return
+        val code = pairingCode.trim()
+        val pairingPort = pairingPortText.trim().toIntOrNull()
+        val connectPort = connectPortText.trim().toIntOrNull()
+        if (!code.matches(Regex("\\d{6}"))) {
+            adbShellStatus = "配对码需要是 6 位数字"
+            return
+        }
+        if (pairingPort == null || pairingPort !in 1..65535) {
+            adbShellStatus = "配对端口无效"
+            return
+        }
+        if (connectPort == null || connectPort !in 1..65535) {
+            adbShellStatus = "连接端口无效"
+            return
+        }
+        adbShellBusy = true
+        adbShellStatus = "正在配对直接 ADB…"
+        viewModelScope.launch {
+            val result = PhoneAdbShell.pairAndConnectDirectAdb(getApplication(), code, pairingPort, connectPort)
+            adbShellBusy = false
+            result.onSuccess { identity ->
+                adbShellReady = true
+                adbShellBackend = "直接 ADB"
+                adbShellStatus = "已连接直接 ADB · $identity"
+            }.onFailure { error ->
+                adbShellReady = false
+                adbShellBackend = ""
+                adbShellStatus = "直接 ADB 连接失败：${error.message ?: "未知错误"}"
+            }
+        }
+    }
+
+    fun connectDirectAdb(connectPortText: String) {
+        if (adbShellBusy) return
+        val connectPort = connectPortText.trim().toIntOrNull()
+        if (connectPort == null || connectPort !in 1..65535) {
+            adbShellStatus = "连接端口无效"
+            return
+        }
+        adbShellBusy = true
+        adbShellStatus = "正在连接直接 ADB…"
+        viewModelScope.launch {
+            val result = PhoneAdbShell.connectDirectAdb(getApplication(), connectPort)
+            adbShellBusy = false
+            result.onSuccess { identity ->
+                adbShellReady = true
+                adbShellBackend = "直接 ADB"
+                adbShellStatus = "已连接直接 ADB · $identity"
+            }.onFailure { error ->
+                adbShellReady = false
+                adbShellBackend = ""
+                adbShellStatus = "直接 ADB 连接失败：${error.message ?: "未知错误"}"
+            }
+        }
+    }
+
+    fun disconnectAdbShell() {
+        if (adbShellBusy) return
+        PhoneAdbShell.disconnect()
+        adbShellReady = false
+        adbShellBackend = ""
+        adbShellStatus = "ADB 未连接"
+    }
+
+    fun refreshAdbShellState() {
+        val connected = PhoneAdbShell.isConnected()
+        adbShellReady = connected
+        if (connected) {
+            adbShellBackend = PhoneAdbShell.backendLabel()
+            if (adbShellStatus == "ADB 未连接" || adbShellStatus.startsWith("已连接")) {
+                adbShellStatus = "已连接 ${adbShellBackend}"
+            }
+        }
     }
 
     // ---------- navigation ----------
@@ -932,6 +1078,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun stopTurn() {
         if (!running) return
         updateRunning(false)
+        PhoneAdbShell.cancelCurrentCommand()
         updateAssistant { it.copy(status = "已停止") }
         saveActiveConversation()
         viewModelScope.launch { withContext(Dispatchers.IO) { engine.stopTurn() } }
