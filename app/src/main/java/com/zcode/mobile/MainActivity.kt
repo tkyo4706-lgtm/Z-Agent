@@ -90,6 +90,7 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -359,6 +360,16 @@ fun ZCodeApp(vm: MainViewModel) {
 
     BackHandler(enabled = vm.page != AppPage.CHAT && vm.page != AppPage.ONBOARDING) { vm.back() }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.autoCheckForUpdates()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) { vm.autoCheckForUpdates() }
+
     Box(Modifier.fillMaxSize().background(p.bg)) {
         ModalNavigationDrawer(
             drawerState = drawerState,
@@ -427,6 +438,64 @@ fun ZCodeApp(vm: MainViewModel) {
             )
         }
     }
+    if (vm.showUpdatePrompt && vm.updateAvailable) {
+        UpdatePromptDialog(vm, onDismiss = { vm.dismissUpdatePrompt() })
+    }
+}
+
+@Composable
+private fun UpdatePromptDialog(vm: MainViewModel, onDismiss: () -> Unit) {
+    val p = LocalZPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (vm.updateDownloaded) "新版本已下载" else "发现新版本 ${vm.latestVersion}",
+                fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    when {
+                        vm.updateDownloading -> "正在下载更新 ${vm.updateProgress}%"
+                        vm.updateDownloaded -> "下载完成，点击安装更新。"
+                        else -> "当前版本 ${BuildConfig.VERSION_NAME}"
+                    },
+                    fontSize = 12.sp, color = p.muted,
+                )
+                if (!vm.updateDownloading && !vm.updateDownloaded && vm.latestNotes.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        vm.latestNotes.trim().take(500), fontSize = 12.sp, color = p.text,
+                        maxLines = 8, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (vm.updateError.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(vm.updateError, fontSize = 11.sp, color = p.err)
+                }
+                if (vm.updateDownloading) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { (vm.updateProgress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = p.accent, trackColor = p.surfaceHigh,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                vm.updateDownloaded -> TextButton(onClick = { vm.installDownloadedUpdate() }) { Text("安装更新") }
+                vm.updateDownloading -> TextButton(onClick = {}, enabled = false) { Text("下载中 ${vm.updateProgress}%") }
+                else -> TextButton(onClick = { vm.downloadUpdate() }) { Text("下载更新") }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(if (vm.updateDownloading) "后台下载" else "稍后") }
+        },
+    )
 }
 
 @Composable
@@ -441,7 +510,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
             ) { Text("Z", color = p.onAccent, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
-                Text("Z Code", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
+                Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                     Spacer(Modifier.width(5.dp))
@@ -491,7 +560,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Code 0.9.8", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.9", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -689,7 +758,7 @@ private fun OnboardingPage(vm: MainViewModel) {
                 contentAlignment = Alignment.Center,
             ) { Text("Z", color = p.onAccent, fontSize = 44.sp, fontWeight = FontWeight.Black) }
             Spacer(Modifier.height(18.dp))
-            Text("Z Code", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = p.text)
+            Text("Z Agent", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = p.text)
             Text("你的手机 AI 助手", fontSize = 15.sp, color = p.muted, modifier = Modifier.padding(top = 4.dp))
             Spacer(Modifier.height(22.dp))
             Surface(shape = RoundedCornerShape(20.dp), color = p.surface, border = BorderStroke(1.dp, p.border)) {
@@ -762,7 +831,7 @@ private fun ChatPage(vm: MainViewModel, onMenu: () -> Unit, onQuick: () -> Unit,
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Z Code", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = p.text,
+                    "Z Agent", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = p.text,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(3.dp))
@@ -901,7 +970,7 @@ private fun MessageItem(vm: MainViewModel, msg: UiMessage) {
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Z Code", fontSize = 11.sp, color = p.muted)
+                Text("Z Agent", fontSize = 11.sp, color = p.muted)
                 Spacer(Modifier.width(6.dp))
                 if (vm.running && msg.id == vm.messages.lastOrNull()?.id) {
                     CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = p.accent)
@@ -984,7 +1053,7 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "和 Z Code 说点什么")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "和 Z Agent 说点什么")
         }
         runCatching { voiceLauncher.launch(intent) }.onFailure { vm.consumeAssistantVoice() }
     }
@@ -1033,7 +1102,7 @@ private fun ChatComposer(vm: MainViewModel, input: String, modifier: Modifier = 
                     decorationBox = { inner ->
                         Box {
                             if (input.isBlank()) {
-                                Text("给 Z Code 发消息…", color = p.muted, fontSize = (15 * scale).sp)
+                                Text("给 Z Agent 发消息…", color = p.muted, fontSize = (15 * scale).sp)
                             }
                             inner()
                         }
@@ -1176,8 +1245,8 @@ private fun SettingsPage(vm: MainViewModel) {
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Z Code", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.8 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
+                        Text("版本 0.9.9 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -1654,7 +1723,7 @@ private fun PhonePage(vm: MainViewModel) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
             SectionCard("默认助手 · 替换 Bixby / 小爱同学") {
                 Text(
-                    "把 Z Code 设为系统默认数字助理后，三星长按侧键、其他机型长按电源键或语音唤起助手时，会弹出“圈选问”聊天浮层：冻结当前屏幕、可圈画并直接问当前模型。",
+                    "把 Z Agent 设为系统默认数字助理后，三星长按侧键、其他机型长按电源键或语音唤起助手时，会弹出“圈选问”聊天浮层：冻结当前屏幕、可圈画并直接问当前模型。",
                     fontSize = 12.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 10.dp)) {
@@ -1662,8 +1731,8 @@ private fun PhonePage(vm: MainViewModel) {
                     Spacer(Modifier.width(8.dp))
                     Text(
                         when {
-                            assistantRole -> "当前默认助手：Z Code"
-                            roleAvailable -> "当前默认助手：不是 Z Code"
+                            assistantRole -> "当前默认助手：Z Agent"
+                            roleAvailable -> "当前默认助手：不是 Z Agent"
                             else -> "系统没有向第三方应用开放默认助手角色"
                         },
                         fontSize = 13.sp, color = p.text, modifier = Modifier.weight(1f),
@@ -1688,15 +1757,15 @@ private fun PhonePage(vm: MainViewModel) {
                     }) { Text("试一下圈选问", fontSize = 12.sp) }
                 }
                 Text(
-                    "三星 One UI 路径：设置 → 高级功能 → 侧键 → 长按 → 选“数字助理”或“Z Code 圈选问”。如果之前绑定过 Z Code 主图标，需要重新选一次圈选问，否则长按仍会打开主界面。\n" +
-                    "列表里只有 Bixby 时，先在 设置 → 应用 → 选择默认应用 → 数字助理应用 选 Z Code，再回来把侧键长按改为唤醒数字助理。仍被系统锁定时，可用“圈选问 Z Code”磁贴或“圈选问屏幕”快捷方式。",
+                    "三星 One UI 路径：设置 → 高级功能 → 侧键 → 长按 → 选“数字助理”或“Z Agent 圈选问”。如果之前绑定过 Z Agent 主图标，需要重新选一次圈选问，否则长按仍会打开主界面。\n" +
+                    "列表里只有 Bixby 时，先在 设置 → 应用 → 选择默认应用 → 数字助理应用 选 Z Agent，再回来把侧键长按改为唤醒数字助理。仍被系统锁定时，可用“圈选问 Z Agent”磁贴或“圈选问屏幕”快捷方式。",
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
                 )
             }
             SectionCard("无障碍操控") {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text("Z Code 无障碍服务", fontSize = 14.sp, color = p.text)
+                        Text("Z Agent 无障碍服务", fontSize = 14.sp, color = p.text)
                         Text(if (vm.accessibilityEnabled) "已开启，模型可以读屏和操作" else "未开启", fontSize = 11.sp, color = if (vm.accessibilityEnabled) p.good else p.warn)
                     }
                     OutlinedButton(
@@ -1710,7 +1779,7 @@ private fun PhonePage(vm: MainViewModel) {
                     ) { Text("打开无障碍设置", fontSize = 12.sp, color = p.text) }
                 }
                 Text(
-                    "开启路径：系统设置 → 无障碍 → 已下载的应用 → Z Code → 开启。",
+                    "开启路径：系统设置 → 无障碍 → 已下载的应用 → Z Agent → 开启。",
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
                 )
                 HorizontalDivider(color = p.border)
@@ -2165,8 +2234,8 @@ private fun AboutPage(vm: MainViewModel) {
                         Text("Z", color = p.onAccent, fontSize = 32.sp, fontWeight = FontWeight.Black)
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("Z Code", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.8 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
+                    Text("版本 0.9.9 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)
@@ -2198,6 +2267,79 @@ private fun AboutPage(vm: MainViewModel) {
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted, modifier = Modifier.size(18.dp))
                 }
             }
+            SectionCard("软件更新") {
+                Text("当前版本 ${BuildConfig.VERSION_NAME}", fontSize = 11.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp))
+                if (vm.updateStatus.isNotBlank()) {
+                    Text(
+                        vm.updateStatus, fontSize = 11.sp,
+                        color = if (vm.updateError.isNotBlank()) p.err else p.muted,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                if (vm.updateError.isNotBlank()) {
+                    Text(vm.updateError, fontSize = 10.sp, color = p.err, modifier = Modifier.padding(top = 2.dp))
+                }
+                if (vm.updateAvailable) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("最新版本 ${vm.latestVersion}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                    if (vm.latestNotes.isNotBlank()) {
+                        Text(
+                            vm.latestNotes.trim().take(600), fontSize = 10.sp, color = p.muted,
+                            maxLines = 6, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (vm.updateDownloaded) {
+                            Button(
+                                onClick = { vm.installDownloadedUpdate() },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                            ) { Text("安装更新", fontSize = 12.sp) }
+                        } else {
+                            Button(
+                                onClick = { vm.downloadUpdate() },
+                                enabled = !vm.updateDownloading,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent),
+                            ) { Text(if (vm.updateDownloading) "下载中 ${vm.updateProgress}%" else "下载更新", fontSize = 12.sp) }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (vm.latestReleaseUrl.isNotBlank()) {
+                            TextButton(onClick = {
+                                runCatching {
+                                    biliContext.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(vm.latestReleaseUrl)))
+                                }
+                            }) { Text("打开发布页", fontSize = 12.sp) }
+                        }
+                    }
+                    if (vm.updateDownloading) {
+                        LinearProgressIndicator(
+                            progress = { (vm.updateProgress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            color = p.accent, trackColor = p.surfaceHigh,
+                        )
+                    }
+                }
+                Row(Modifier.padding(top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { vm.checkForUpdates() },
+                        enabled = !vm.updateChecking && !vm.updateDownloading,
+                    ) { Text(if (vm.updateChecking) "检查中…" else "检查更新", fontSize = 12.sp) }
+                    if (vm.latestReleaseUrl.isNotBlank() && !vm.updateAvailable) {
+                        TextButton(onClick = {
+                            runCatching {
+                                biliContext.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(vm.latestReleaseUrl)))
+                            }
+                        }) { Text("打开发布页", fontSize = 12.sp) }
+                    }
+                }
+                Text(
+                    "自动检测 GitHub 仓库 ${"tkyo4706-lgtm/zcode-mobile"} 的最新 Release；发布新版本后，打开 App 或回到前台会提示。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
             SectionCard("引擎") {
                 SettingsRow(Icons.Rounded.Bolt, "本地 Z Code 引擎", "CLI 0.18.4 · 在手机本地运行", onClick = { vm.restartEngine() })
                 HorizontalDivider(color = p.border)
@@ -2218,7 +2360,7 @@ private fun AboutPage(vm: MainViewModel) {
             }
             SectionCard("关于") {
                 Text(
-                    "Z Code 的界面由本地 Android 客户端实现；推理、工具、子智能体、插件与 MCP 由官方 ZCode 引擎执行。引擎与第三方运行时的许可信息随安装包保留。交互布局参考了开源项目 dsh-go 的设计。",
+                    "Z Agent 的界面由本地 Android 客户端实现；推理、工具、子智能体、插件与 MCP 由官方 ZCode 引擎执行。引擎与第三方运行时的许可信息随安装包保留。交互布局参考了开源项目 dsh-go 的设计。",
                     fontSize = 11.sp, color = p.muted, modifier = Modifier.padding(vertical = 10.dp),
                 )
             }

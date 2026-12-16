@@ -138,7 +138,7 @@ class AssistantActivity : ComponentActivity() {
         }
         svc ?: return OverlaySnapshot(
             null, "",
-            "还没有开启无障碍服务，无法读取屏幕内容。\n请先打开 Z Code → 手机操控与助手 → 无障碍服务，然后再回来圈选问。",
+            "还没有开启无障碍服务，无法读取屏幕内容。\n请先打开 Z Agent → 手机操控与助手 → 无障碍服务，然后再回来圈选问。",
         )
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             val text = runCatching { svc.underlyingScreenText(packageName) }.getOrDefault("")
@@ -220,7 +220,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
         }
         val profile = SettingsStore(context).load().active
         if (profile.apiKey.isBlank() || profile.baseUrl.isBlank() || profile.model.isBlank()) {
-            messages.add(OverlayMessage("assistant", "还没有配置可用模型。请先打开 Z Code → 模型接入，填写 API Key 并保存。", true))
+            messages.add(OverlayMessage("assistant", "还没有配置可用模型。请先打开 Z Agent → 模型接入，填写 API Key 并保存。", true))
             return
         }
         val hasStrokes = strokes.isNotEmpty()
@@ -342,7 +342,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 78.dp),
             ) {
                 Text(
-                    "圈出或涂画屏幕上的内容，再向 Z Code 提问",
+                    "圈出或涂画屏幕上的内容，再向 Z Agent 提问",
                     color = p.text, fontSize = 11.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                 )
@@ -376,7 +376,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("问 Z Code", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                        Text("问 Z Agent", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             settings.active.model, fontSize = 10.sp, color = p.muted,
@@ -594,7 +594,7 @@ private fun buildOverlayPrompt(question: String, screenText: String, hasStrokes:
 
 private object OverlayApi {
     private const val SYSTEM_PROMPT =
-        "你是 Z Code 的屏幕圈选助手。用户把手机当前屏幕冻结成一张截图，并可能用手指画圈、划线标出了某些内容。" +
+        "你是 Z Agent 的屏幕圈选助手。用户把手机当前屏幕冻结成一张截图，并可能用手指画圈、划线标出了某些内容。" +
             "请结合截图（以及附带的屏幕无障碍文字）回答用户的问题。\n" +
             "要求：\n" +
             "1. 如果截图上有黄色笔迹，要优先解释被标记的区域：翻译、识别、解释按钮/物品、解答题目或说明作用。\n" +

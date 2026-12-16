@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Z Code</string>
-    <string name="assistant_label">Z Code 圈选问</string>
-    <string name="tile_label">圈选问 Z Code</string>
+    <string name="app_name">Z Agent</string>
+    <string name="assistant_label">Z Agent 圈选问</string>
+    <string name="tile_label">圈选问 Z Agent</string>
     <string name="shortcut_circle_short">圈选问</string>
     <string name="shortcut_circle_long">圈选问屏幕</string>
-    <string name="accessibility_desc">让 Z Code 模型读取屏幕文字并执行点击、滑动、输入等手机操控；圈选问通过无障碍服务截取当前屏幕。只在你主动开启后工作。</string>
+    <string name="accessibility_desc">让 Z Agent 模型读取屏幕文字并执行点击、滑动、输入等手机操控；圈选问通过无障碍服务截取当前屏幕。只在你主动开启后工作。</string>
 </resources>

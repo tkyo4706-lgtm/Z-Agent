@@ -1,17 +1,23 @@
 package com.zcode.mobile
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.core.content.FileProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -107,6 +113,13 @@ data class PluginInfo(
 
 private data class ProviderTestOutcome(val message: String, val models: List<String>)
 
+private data class ReleaseInfo(
+    val version: String,
+    val notes: String,
+    val releaseUrl: String,
+    val assetUrl: String,
+)
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SettingsStore(app)
     private val engine = ZcodeEngine(app)
@@ -135,6 +148,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var activeConversationId by mutableStateOf<String?>(null); private set
     private var activeConversation: Conversation? = null
     private var pendingContextRestore = false
+
+    // software update
+    private val updatePrefs = app.getSharedPreferences("zcode_update", android.content.Context.MODE_PRIVATE)
+    var updateChecking by mutableStateOf(false); private set
+    var updateAvailable by mutableStateOf(false); private set
+    var updateDownloading by mutableStateOf(false); private set
+    var updateDownloaded by mutableStateOf(false); private set
+    var updateProgress by mutableStateOf(0); private set
+    var updateStatus by mutableStateOf(""); private set
+    var updateError by mutableStateOf(""); private set
+    var latestVersion by mutableStateOf(""); private set
+    var latestNotes by mutableStateOf(""); private set
+    var latestReleaseUrl by mutableStateOf(""); private set
+    var showUpdatePrompt by mutableStateOf(false); private set
+    private var updateAssetUrl = ""
+    private var updateFile: File? = null
 
     var terminalOutput by mutableStateOf(""); private set
     var terminalRunning by mutableStateOf(false); private set
@@ -1241,6 +1270,269 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshDiagnostics(): String = engine.readLogTail(6000)
+
+    // ---------- software update (GitHub Releases) ----------
+
+    private fun currentVersionName(): String = BuildConfig.VERSION_NAME
+
+    private fun isNewerVersion(latest: String, current: String): Boolean {
+        val a = latest.split('.', '-', '_').mapNotNull { it.toIntOrNull() }
+        val b = current.split('.', '-', '_').mapNotNull { it.toIntOrNull() }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrNull(i) ?: 0
+            val y = b.getOrNull(i) ?: 0
+            if (x != y) return x > y
+        }
+        return false
+    }
+
+    private fun fetchLatestRelease(): ReleaseInfo {
+        val conn = URL("https://api.github.com/repos/tkyo4706-lgtm/zcode-mobile/releases/latest")
+            .openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 20_000
+        conn.setRequestProperty("User-Agent", "ZAgent-Android/${currentVersionName()}")
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("GitHub 返回 HTTP $code")
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val o = JSONObject(body)
+            val version = o.optString("tag_name").trim().removePrefix("v").removePrefix("V")
+            if (version.isBlank()) throw IOException("发布里没有版本号")
+            var asset = ""
+            val assets = o.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
+                        asset = a.optString("browser_download_url")
+                        break
+                    }
+                }
+            }
+            return ReleaseInfo(
+                version = version,
+                notes = o.optString("body").trim(),
+                releaseUrl = o.optString("html_url"),
+                assetUrl = asset,
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** Fallback when the unauthenticated GitHub API is rate-limited: read the public Releases Atom feed. */
+    private fun fetchLatestReleaseFromFeed(): ReleaseInfo {
+        val conn = URL("https://github.com/tkyo4706-lgtm/zcode-mobile/releases.atom")
+            .openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 20_000
+        conn.setRequestProperty("User-Agent", "ZAgent-Android/${currentVersionName()}")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("发布页返回 HTTP $code")
+            val xml = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val entry = Regex("<entry>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL)).find(xml)
+                ?.groupValues?.get(1) ?: throw IOException("还没有发布版本")
+            val href = Regex("href=\"(https://github\\.com/[^\"]+/releases/tag/[^\"]+)\"")
+                .find(entry)?.groupValues?.get(1)
+                ?: Regex("href=\"([^\"]+/releases/tag/[^\"]+)\"").find(entry)?.groupValues?.get(1)
+                ?: throw IOException("没有找到发布标签")
+            val fullHref = if (href.startsWith("http")) href else "https://github.com$href"
+            val version = fullHref.substringAfter("/releases/tag/", "").substringBefore("?").removePrefix("v").removePrefix("V")
+            if (version.isBlank()) throw IOException("发布里没有版本号")
+            val contentRaw = Regex("<content[^>]*>(.*?)</content>", setOf(RegexOption.DOT_MATCHES_ALL))
+                .find(entry)?.groupValues?.get(1).orEmpty()
+            val notes = runCatching {
+                android.text.Html.fromHtml(contentRaw, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+            }.getOrDefault("")
+            val asset = fetchReleaseAssetFromPage(fullHref)
+            return ReleaseInfo(version, notes, fullHref, asset)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchReleaseAssetFromPage(releaseUrl: String): String {
+        val expanded = releaseUrl.substringBefore("?").replace("/releases/tag/", "/releases/expanded_assets/")
+        val conn = URL(expanded).openConnection() as HttpURLConnection
+        conn.connectTimeout = 15_000
+        conn.readTimeout = 20_000
+        conn.setRequestProperty("User-Agent", "ZAgent-Android/${currentVersionName()}")
+        try {
+            if (conn.responseCode !in 200..299) return ""
+            val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val href = Regex("href=\"([^\"]+\\.apk[^\"]*)\"").find(html)?.groupValues?.get(1) ?: return ""
+            return if (href.startsWith("http")) href else "https://github.com$href"
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun autoCheckForUpdates() {
+        if (updateChecking || updateDownloading) return
+        val now = System.currentTimeMillis()
+        val last = updatePrefs.getLong("last_check", 0L)
+        if (now - last < 30 * 60 * 1000L) return
+        updatePrefs.edit().putLong("last_check", now).apply()
+        performUpdateCheck(auto = true)
+    }
+
+    fun checkForUpdates() {
+        performUpdateCheck(auto = false)
+    }
+
+    private fun performUpdateCheck(auto: Boolean) {
+        if (updateChecking || updateDownloading) return
+        updateChecking = true
+        updateError = ""
+        updateStatus = "正在检查更新…"
+        updateAvailable = false
+        updateDownloaded = false
+        updateProgress = 0
+        updateFile = null
+        latestVersion = ""
+        latestNotes = ""
+        latestReleaseUrl = ""
+        updateAssetUrl = ""
+        viewModelScope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) {
+                    runCatching { fetchLatestRelease() }.getOrElse { fetchLatestReleaseFromFeed() }
+                }
+                latestVersion = info.version
+                latestNotes = info.notes
+                latestReleaseUrl = info.releaseUrl
+                updateAssetUrl = info.assetUrl
+                if (isNewerVersion(info.version, currentVersionName())) {
+                    updateAvailable = true
+                    updateStatus = "发现新版本 ${info.version}"
+                    val dismissed = updatePrefs.getString("dismissed_version", "") ?: ""
+                    if (!auto || info.version != dismissed) showUpdatePrompt = true
+                } else {
+                    updateAvailable = false
+                    updateStatus = "已是最新版本 ${currentVersionName()}"
+                }
+            } catch (e: Exception) {
+                updateError = e.message ?: "检查更新失败"
+                updateStatus = "检查更新失败"
+            } finally {
+                updateChecking = false
+            }
+        }
+    }
+
+    fun dismissUpdatePrompt() {
+        showUpdatePrompt = false
+        if (latestVersion.isNotBlank()) {
+            updatePrefs.edit().putString("dismissed_version", latestVersion).apply()
+        }
+    }
+
+    fun downloadUpdate() {
+        if (updateDownloading) return
+        val url = updateAssetUrl
+        if (url.isBlank()) {
+            updateError = "这个版本没有找到 APK 附件"
+            updateStatus = "无法下载"
+            return
+        }
+        val application = getApplication<Application>()
+        val dir = application.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: application.filesDir
+        if (!dir.exists()) dir.mkdirs()
+        val target = File(dir, "zcode-update-${latestVersion.ifBlank { "latest" }}.apk")
+        updateDownloading = true
+        updateDownloaded = false
+        updateProgress = 0
+        updateError = ""
+        updateStatus = "正在下载 ${latestVersion}…"
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        viewModelScope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val conn = URL(url).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = true
+                    conn.connectTimeout = 20_000
+                    conn.readTimeout = 60_000
+                    conn.setRequestProperty("User-Agent", "ZAgent-Android/${currentVersionName()}")
+                    conn.setRequestProperty("Accept", "application/octet-stream")
+                    try {
+                        val code = conn.responseCode
+                        if (code !in 200..299) throw IOException("下载失败：HTTP $code")
+                        val total = conn.contentLengthLong
+                        val tmp = File(target.parentFile, target.name + ".part")
+                        conn.inputStream.use { input ->
+                            FileOutputStream(tmp).use { out ->
+                                val buffer = ByteArray(64 * 1024)
+                                var done = 0L
+                                var lastPercent = -1
+                                while (true) {
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    out.write(buffer, 0, n)
+                                    done += n
+                                    if (total > 0) {
+                                        val percent = ((done * 100) / total).toInt().coerceIn(0, 100)
+                                        if (percent != lastPercent) {
+                                            lastPercent = percent
+                                            mainHandler.post { updateProgress = percent }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!tmp.exists() || tmp.length() <= 0L) throw IOException("下载文件为空")
+                        target.delete()
+                        if (!tmp.renameTo(target)) throw IOException("保存安装包失败")
+                        target
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+                updateFile = file
+                updateProgress = 100
+                updateDownloaded = true
+                updateStatus = "下载完成，可以安装"
+            } catch (e: Exception) {
+                updateError = e.message ?: "下载失败"
+                updateStatus = "下载失败"
+            } finally {
+                updateDownloading = false
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val file = updateFile
+        if (file == null || !file.exists()) {
+            updateDownloaded = false
+            updateError = "安装包不存在，请重新下载"
+            return
+        }
+        val context = getApplication<Application>()
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            updateStatus = "请允许 Z Agent 安装未知应用，然后回来点安装更新"
+            runCatching {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            updateError = it.message ?: "无法打开安装器"
+        }
+    }
 
     override fun onCleared() {
         syncActiveConversation()

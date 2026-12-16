@@ -100,7 +100,7 @@ object PhoneBridge {
 object PhoneTools {
     fun execute(tool: String, args: JSONObject): JSONObject {
         val svc = ZcodeAccessibilityService.instance
-            ?: throw PhoneToolException("accessibility_off", "无障碍服务未开启。请在 ZCode 手机版 → 手机 → 开启无障碍，然后重试。")
+            ?: throw PhoneToolException("accessibility_off", "无障碍服务未开启。请在 Z Agent 手机版 → 手机 → 开启无障碍，然后重试。")
         fun num(key: String): Float {
             if (!args.has(key)) throw PhoneToolException("bad_args", "缺少参数 $key")
             return args.getDouble(key).toFloat()
