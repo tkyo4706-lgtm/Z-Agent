@@ -14,7 +14,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.BorderStroke
@@ -133,6 +135,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalView
@@ -339,6 +343,7 @@ fun ZCodeApp(vm: MainViewModel) {
     var quickSheet by remember { mutableStateOf(false) }
     var modelSheet by remember { mutableStateOf(false) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
+    var brandBounds by remember { mutableStateOf<Rect?>(null) }
     val hazeState = remember { HazeState() }
 
     LaunchedEffect(vm.modelPickerRequest) {
@@ -360,6 +365,9 @@ fun ZCodeApp(vm: MainViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(Unit) { vm.autoCheckForUpdates() }
+    LaunchedEffect(vm.page) {
+        if (vm.page != AppPage.CHAT) showSplash = false
+    }
 
     Box(Modifier.fillMaxSize().background(p.bg)) {
         ModalNavigationDrawer(
@@ -385,7 +393,7 @@ fun ZCodeApp(vm: MainViewModel) {
             Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                 when (vm.page) {
                     AppPage.ONBOARDING -> OnboardingPage(vm)
-                    AppPage.CHAT -> ChatPage(vm, onMenu = { scope.launch { drawerState.open() } }, onQuick = { quickSheet = true }, hazeState = hazeState)
+                    AppPage.CHAT -> ChatPage(vm, onMenu = { scope.launch { drawerState.open() } }, onQuick = { quickSheet = true }, hazeState = hazeState, hideBrand = showSplash, onBrandBounds = { brandBounds = it })
                     AppPage.FILES -> FilesPage(vm)
                     AppPage.TERMINAL -> TerminalPage(vm)
                     AppPage.PLUGINS -> PluginsPage(vm)
@@ -432,8 +440,8 @@ fun ZCodeApp(vm: MainViewModel) {
     if (!showSplash && vm.showUpdatePrompt && vm.updateAvailable) {
         UpdatePromptDialog(vm, onDismiss = { vm.dismissUpdatePrompt() })
     }
-    if (showSplash) {
-        ZAgentSplash(vm, onFinished = { showSplash = false })
+    if (showSplash && vm.page == AppPage.CHAT) {
+        ZAgentSplash(vm, brandBounds = brandBounds, onFinished = { showSplash = false })
     }
 }
 
@@ -555,7 +563,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.12", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.13", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -814,7 +822,14 @@ private fun OnboardLine(num: String, title: String, body: String) {
 }
 
 @Composable
-private fun ChatPage(vm: MainViewModel, onMenu: () -> Unit, onQuick: () -> Unit, hazeState: HazeState? = null) {
+private fun ChatPage(
+    vm: MainViewModel,
+    onMenu: () -> Unit,
+    onQuick: () -> Unit,
+    hazeState: HazeState? = null,
+    hideBrand: Boolean = false,
+    onBrandBounds: (Rect) -> Unit = {},
+) {
     val p = LocalZPalette.current
     var input by remember { mutableStateOf("") }
     val activeSummary = vm.history.firstOrNull { it.isActive }
@@ -826,10 +841,28 @@ private fun ChatPage(vm: MainViewModel, onMenu: () -> Unit, onQuick: () -> Unit,
             GlassIconButton(Icons.Rounded.Menu, "对话列表", onClick = onMenu, size = 42.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    "Z Agent", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = p.text,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    Modifier
+                        .graphicsLayer { alpha = if (hideBrand) 0f else 1f }
+                        .onGloballyPositioned { onBrandBounds(it.boundsInRoot()) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painter = painterResource(
+                            if (p.isLight) R.drawable.ic_terminal_mark_dark else R.drawable.ic_terminal_mark
+                        ),
+                        contentDescription = null,
+                        modifier = Modifier.size(BrandMarkWidth, BrandMarkHeight),
+                    )
+                    Spacer(Modifier.width(BrandGap))
+                    Text(
+                        "Z Agent",
+                        style = BrandWordmarkStyle.copy(color = p.text),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.height(3.dp))
                 val modelShape = RoundedCornerShape(50)
                 Row(
@@ -1245,7 +1278,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.12 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.13 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2236,7 +2269,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.12 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.13 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)
@@ -2264,6 +2297,31 @@ private fun AboutPage(vm: MainViewModel) {
                         Text("作者 · B站", fontSize = 10.sp, color = p.muted)
                         Text("T0Kyo_", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = p.text)
                         Text("点击打开我的 B站主页", fontSize = 11.sp, color = p.muted)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted, modifier = Modifier.size(18.dp))
+                }
+            }
+            val qqShape = RoundedCornerShape(22.dp)
+            Surface(
+                onClick = {
+                    val clipboard = biliContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Z Agent 用户QQ群", "1130524682"))
+                    android.widget.Toast.makeText(biliContext, "已复制 QQ 群号：1130524682", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                shape = qqShape, color = Color.Transparent,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    .liquidGlass(p, qqShape, 8.dp, tint = Color(0xFF36C5F0)),
+            ) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF36C5F0)),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("QQ", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("用户 QQ 群", fontSize = 10.sp, color = p.muted)
+                        Text("1130524682", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = p.text)
+                        Text("点击复制群号", fontSize = 11.sp, color = p.muted)
                     }
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = p.muted, modifier = Modifier.size(18.dp))
                 }
