@@ -187,7 +187,6 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AssistantDebug.log(this, "MainActivity onCreate action=${intent?.action} flags=${intent?.flags}")
         if (routeAssistToOverlay(intent)) return
         enableEdgeToEdge()
         setContent {
@@ -201,7 +200,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        AssistantDebug.log(this, "MainActivity onNewIntent action=${intent.action} flags=${intent.flags}")
         routeAssistToOverlay(intent)
     }
 
@@ -589,7 +587,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.21", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.22", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1583,11 +1581,6 @@ private fun modeLabel(mode: String): String = when (mode) {
 private fun QuickPanel(vm: MainViewModel, onDismiss: () -> Unit) {
     val p = LocalZPalette.current
     val context = LocalContext.current
-    val roleManager = remember { context.getSystemService(RoleManager::class.java) }
-    var assistantRole by remember { mutableStateOf(roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true) }
-    val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        assistantRole = roleManager?.isRoleHeld(RoleManager.ROLE_ASSISTANT) == true
-    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("快捷操作", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text, modifier = Modifier.weight(1f))
@@ -1603,11 +1596,6 @@ private fun QuickPanel(vm: MainViewModel, onDismiss: () -> Unit) {
             }
         }
         Spacer(Modifier.height(10.dp))
-        if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_ASSISTANT) && !assistantRole) {
-            QuickAction(Icons.Rounded.Info, "长按圈画未就绪", "点此把 Z Agent 设为默认数字助理") {
-                runCatching { roleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)) }
-            }
-        }
         QuickAction(Icons.Rounded.Search, "圈选问屏幕", "冻结当前屏幕，圈画后让模型解释") {
             onDismiss()
             context.startActivity(Intent(context, AssistantActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -1650,7 +1638,7 @@ private fun shareConversationMarkdown(context: Context, vm: MainViewModel) {
     val sb = StringBuilder()
     sb.append("# ").append(title).append("\n\n")
     sb.append("- 模型：").append(vm.settings.active.name).append(" · ").append(vm.settings.model).append("\n")
-    sb.append("- 版本：Z Agent 0.9.21\n")
+    sb.append("- 版本：Z Agent 0.9.22\n")
     for (m in vm.messages) {
         if (m.role == "system") continue
         val label = if (m.role == "user") "用户" else "Z Agent"
@@ -1716,7 +1704,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.21 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.22 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2264,8 +2252,17 @@ private fun PhonePage(vm: MainViewModel) {
                 }
                 Text(
                     "开启路径：系统设置 → 无障碍 → 已下载的应用 → Z Agent → 开启。",
-                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
                 )
+                TextButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                }) { Text("应用信息（开启时可允许受限设置）", fontSize = 11.sp) }
+                Spacer(Modifier.height(2.dp))
                 HorizontalDivider(color = p.border)
                 ToggleRow(
                     "向模型提供手机操控工具",
@@ -2903,7 +2900,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.21 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.22 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

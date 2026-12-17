@@ -121,7 +121,6 @@ class AssistantActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AssistantDebug.log(this, "AssistantActivity onCreate action=${intent?.action}")
         window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
         lifecycleScope.launch {
             val snap = withContext(Dispatchers.IO) { captureUnderlyingScreen() }
@@ -329,8 +328,34 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
         }
         }
 
-        Box(Modifier.align(Alignment.TopStart).padding(top = 26.dp, start = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 26.dp, start = 10.dp, end = 10.dp).align(Alignment.TopCenter),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             OverlayRoundButton(Icons.Rounded.Close, "关闭", onClose)
+            Spacer(Modifier.weight(1f))
+            Surface(shape = RoundedCornerShape(50), color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.42f)) {
+                Text("圈选问", color = p.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            }
+            Spacer(Modifier.weight(1f))
+            OverlayRoundButton(Icons.Rounded.Undo, "撤销") {
+                if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex)
+            }
+            Spacer(Modifier.width(8.dp))
+            OverlayRoundButton(Icons.Rounded.Delete, "清空画笔") { strokes.clear() }
+        }
+
+        if (messages.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(50), color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.42f),
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 78.dp),
+            ) {
+                Text(
+                    "圈出或涂画屏幕上的内容，再向 Z Agent 提问",
+                    color = p.text, fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
         }
 
         Column(
@@ -338,20 +363,17 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (strokes.isNotEmpty() && !asking) {
-                Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        onClick = { submitQuestion("") },
-                        shape = RoundedCornerShape(50),
-                        color = p.accent,
-                    ) {
-                        Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = p.onAccent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("解释圈选内容", color = p.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                Surface(
+                    onClick = { submitQuestion("") },
+                    shape = RoundedCornerShape(50),
+                    color = p.accent,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = p.onAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("解释圈选内容", color = p.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    Spacer(Modifier.width(6.dp))
-                    OverlayRoundButton(Icons.Rounded.Delete, "清空画笔") { strokes.clear() }
                 }
             }
             val panelShape = RoundedCornerShape(24.dp)
@@ -383,14 +405,14 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                     ),
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    if (messages.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("问 Z Agent", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                settings.active.model, fontSize = 10.sp, color = p.muted,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                            )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("问 Z Agent", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            settings.active.model, fontSize = 10.sp, color = p.muted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        if (messages.isNotEmpty()) {
                             TextButton(onClick = {
                                 messages.clear()
                                 apiTurns.clear()
@@ -399,6 +421,13 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                                 Text("新对话", fontSize = 11.sp)
                             }
                         }
+                    }
+                    if (messages.isEmpty()) {
+                        Text(
+                            "圈出或涂画屏幕上的内容，然后问我；也可以直接输入问题。比如“翻译这里”“这道题怎么做”“这个按钮是干什么的”。",
+                            fontSize = 11.sp, color = p.muted, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                        )
+                    } else {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 250.dp),
@@ -427,10 +456,7 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                             maxLines = 3,
                             decorationBox = { inner ->
                                 Box {
-                                    if (input.isBlank()) Text(
-                                        if (strokes.isEmpty()) "圈选屏幕，或输入问题…" else "问点什么…",
-                                        color = p.muted, fontSize = 13.sp,
-                                    )
+                                    if (input.isBlank()) Text("问点什么…", color = p.muted, fontSize = 13.sp)
                                     inner()
                                 }
                             },
@@ -465,11 +491,11 @@ private fun OverlayRoundButton(
     val p = LocalZPalette.current
     Surface(
         onClick = onClick, shape = CircleShape,
-        color = p.surface.copy(alpha = if (p.isLight) 0.36f else 0.28f),
-        border = BorderStroke(1.dp, p.border.copy(alpha = 0.55f)),
+        color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.4f),
+        border = BorderStroke(1.dp, p.border),
     ) {
-        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = description, tint = p.text, modifier = Modifier.size(18.dp))
+        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, tint = p.text, modifier = Modifier.size(20.dp))
         }
     }
 }
