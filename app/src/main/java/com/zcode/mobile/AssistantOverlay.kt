@@ -121,6 +121,7 @@ class AssistantActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AssistantDebug.log(this, "AssistantActivity onCreate action=${intent?.action}")
         window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
         lifecycleScope.launch {
             val snap = withContext(Dispatchers.IO) { captureUnderlyingScreen() }
