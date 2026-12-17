@@ -587,7 +587,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.22", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.23", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1638,7 +1638,7 @@ private fun shareConversationMarkdown(context: Context, vm: MainViewModel) {
     val sb = StringBuilder()
     sb.append("# ").append(title).append("\n\n")
     sb.append("- 模型：").append(vm.settings.active.name).append(" · ").append(vm.settings.model).append("\n")
-    sb.append("- 版本：Z Agent 0.9.22\n")
+    sb.append("- 版本：Z Agent 0.9.23\n")
     for (m in vm.messages) {
         if (m.role == "system") continue
         val label = if (m.role == "user") "用户" else "Z Agent"
@@ -1704,7 +1704,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.22 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.23 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2900,7 +2900,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.22 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.23 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

@@ -304,14 +304,16 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                 )
             },
         ) {
-            val outline = 12.dp.toPx()
-            val core = 7.dp.toPx()
+            val outline = 5.dp.toPx()
+            val core = 2.5.dp.toPx()
+            val halo = Color.White.copy(alpha = 0.24f)
+            val mark = Color(0xFFFFC107).copy(alpha = 0.52f)
             fun drawStroke(points: List<Offset>) {
                 if (points.isEmpty()) return
                 if (points.size == 1) {
                     val center = Offset(points[0].x * size.width, points[0].y * size.height)
-                    drawCircle(Color.White.copy(alpha = 0.85f), radius = core, center = center)
-                    drawCircle(Color(0xFFFFC107), radius = core * 0.62f, center = center)
+                    drawCircle(halo, radius = core * 1.25f, center = center)
+                    drawCircle(mark, radius = core * 0.62f, center = center)
                     return
                 }
                 val path = Path()
@@ -320,41 +322,25 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                     val y = pt.y * size.height
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                drawPath(path, Color.White.copy(alpha = 0.85f), style = Stroke(width = outline, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                drawPath(path, Color(0xFFFFC107), style = Stroke(width = core, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(path, halo, style = Stroke(width = outline, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(path, mark, style = Stroke(width = core, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             strokes.forEach { drawStroke(it) }
             drawStroke(activeStroke)
         }
         }
 
-        Row(
-            Modifier.fillMaxWidth().padding(top = 26.dp, start = 10.dp, end = 10.dp).align(Alignment.TopCenter),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Box(Modifier.align(Alignment.TopStart).padding(top = 26.dp, start = 10.dp)) {
             OverlayRoundButton(Icons.Rounded.Close, "关闭", onClose)
-            Spacer(Modifier.weight(1f))
-            Surface(shape = RoundedCornerShape(50), color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.42f)) {
-                Text("圈选问", color = p.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-            }
-            Spacer(Modifier.weight(1f))
-            OverlayRoundButton(Icons.Rounded.Undo, "撤销") {
-                if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex)
-            }
-            Spacer(Modifier.width(8.dp))
-            OverlayRoundButton(Icons.Rounded.Delete, "清空画笔") { strokes.clear() }
         }
 
-        if (messages.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(50), color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.42f),
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 78.dp),
-            ) {
-                Text(
-                    "圈出或涂画屏幕上的内容，再向 Z Agent 提问",
-                    color = p.text, fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                )
+        if (strokes.isNotEmpty() && !asking) {
+            Row(Modifier.align(Alignment.TopEnd).padding(top = 26.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                OverlayRoundButton(Icons.Rounded.Undo, "撤销") {
+                    if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex)
+                }
+                Spacer(Modifier.width(6.dp))
+                OverlayRoundButton(Icons.Rounded.Delete, "清空画笔") { strokes.clear() }
             }
         }
 
@@ -362,20 +348,6 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (strokes.isNotEmpty() && !asking) {
-                Surface(
-                    onClick = { submitQuestion("") },
-                    shape = RoundedCornerShape(50),
-                    color = p.accent,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                ) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = p.onAccent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("解释圈选内容", color = p.onAccent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
             val panelShape = RoundedCornerShape(24.dp)
             Box(
                 Modifier.fillMaxWidth().heightIn(max = 460.dp)
@@ -405,14 +377,14 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                     ),
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("问 Z Agent", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            settings.active.model, fontSize = 10.sp, color = p.muted,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                        )
-                        if (messages.isNotEmpty()) {
+                    if (messages.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("问 Z Agent", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = p.text)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                settings.active.model, fontSize = 10.sp, color = p.muted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            )
                             TextButton(onClick = {
                                 messages.clear()
                                 apiTurns.clear()
@@ -421,13 +393,6 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                                 Text("新对话", fontSize = 11.sp)
                             }
                         }
-                    }
-                    if (messages.isEmpty()) {
-                        Text(
-                            "圈出或涂画屏幕上的内容，然后问我；也可以直接输入问题。比如“翻译这里”“这道题怎么做”“这个按钮是干什么的”。",
-                            fontSize = 11.sp, color = p.muted, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-                        )
-                    } else {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 250.dp),
@@ -456,7 +421,10 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
                             maxLines = 3,
                             decorationBox = { inner ->
                                 Box {
-                                    if (input.isBlank()) Text("问点什么…", color = p.muted, fontSize = 13.sp)
+                                    if (input.isBlank()) Text(
+                                        if (strokes.isEmpty()) "圈选屏幕，或输入问题…" else "点发送解释圈选，或输入问题…",
+                                        color = p.muted, fontSize = 13.sp,
+                                    )
                                     inner()
                                 }
                             },
@@ -491,11 +459,11 @@ private fun OverlayRoundButton(
     val p = LocalZPalette.current
     Surface(
         onClick = onClick, shape = CircleShape,
-        color = p.surface.copy(alpha = if (p.isLight) 0.5f else 0.4f),
-        border = BorderStroke(1.dp, p.border),
+        color = p.surface.copy(alpha = if (p.isLight) 0.36f else 0.28f),
+        border = BorderStroke(1.dp, p.border.copy(alpha = 0.55f)),
     ) {
-        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = description, tint = p.text, modifier = Modifier.size(20.dp))
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = description, tint = p.text, modifier = Modifier.size(17.dp))
         }
     }
 }
@@ -561,16 +529,16 @@ private fun renderAnnotated(source: Bitmap, strokes: List<List<Offset>>): Bitmap
     val canvas = Canvas(out)
     val w = out.width.toFloat()
     val h = out.height.toFloat()
-    val core = max(5f, w / 140f)
+    val core = max(3.5f, w / 180f)
     val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.argb(215, 255, 255, 255)
+        color = AndroidColor.argb(61, 255, 255, 255)
         style = Paint.Style.STROKE
-        strokeWidth = core * 1.8f
+        strokeWidth = core * 2.0f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
     val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = AndroidColor.rgb(255, 193, 7)
+        color = AndroidColor.argb(133, 255, 193, 7)
         style = Paint.Style.STROKE
         strokeWidth = core
         strokeCap = Paint.Cap.ROUND
@@ -581,7 +549,8 @@ private fun renderAnnotated(source: Bitmap, strokes: List<List<Offset>>): Bitmap
         if (stroke.size == 1) {
             val cx = stroke[0].x * w
             val cy = stroke[0].y * h
-            canvas.drawCircle(cx, cy, core, Paint(mark).apply { style = Paint.Style.FILL_AND_STROKE })
+            canvas.drawCircle(cx, cy, core * 1.25f, Paint(outline).apply { style = Paint.Style.FILL })
+            canvas.drawCircle(cx, cy, core * 0.62f, Paint(mark).apply { style = Paint.Style.FILL })
             continue
         }
         val path = AndroidPath()
