@@ -3,6 +3,8 @@ package com.zcode.mobile
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionService
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
@@ -36,9 +38,18 @@ class ZCodeVoiceSession(context: Context) : VoiceInteractionSession(context) {
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
             )
-        runCatching { startAssistantActivity(intent, Bundle()) }
-            .onFailure { runCatching { context.startActivity(intent) } }
-        hide()
+        val started = runCatching { startAssistantActivity(intent, Bundle()) }.isSuccess
+        if (!started) runCatching { context.startActivity(intent) }
+        // Let the assistant activity get to the foreground before hiding the
+        // (invisible) voice-interaction session. Some Android 15/16 builds
+        // cancel the pending activity start if the session hides in the same frame.
+        Handler(Looper.getMainLooper()).postDelayed({ runCatching { hide() } }, 350)
+    }
+
+    override fun onHide() {
+        super.onHide()
+        // VoiceInteractionSession may be reused for the next side-key press.
+        launched = false
     }
 }
 
