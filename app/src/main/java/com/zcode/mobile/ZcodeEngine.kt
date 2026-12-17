@@ -257,6 +257,19 @@ class ZcodeEngine(private val context: Context) {
         val pb = ProcessBuilder(argv)
         pb.directory(workspaceDir)
         buildEnv(pb.environment())
+        // Optional shared-storage access: expose /sdcard inside the workspace and
+        // tell Bash where it is. File tools stay bounded to the workspace; Bash
+        // inherits MANAGE_EXTERNAL_STORAGE once the user grants it.
+        val phoneLink = File(workspaceDir, "手机存储").toPath()
+        val linkExists = java.nio.file.Files.isSymbolicLink(phoneLink)
+        if (settings.phoneFiles) {
+            if (!linkExists) {
+                runCatching { java.nio.file.Files.createSymbolicLink(phoneLink, java.nio.file.Paths.get("/sdcard")) }
+            }
+            pb.environment()["ZCODE_PHONE_STORAGE"] = "/sdcard"
+        } else if (linkExists) {
+            runCatching { java.nio.file.Files.delete(phoneLink) }
+        }
         pb.redirectError(ProcessBuilder.Redirect.appendTo(logFile))
         val p = pb.start()
         process = p

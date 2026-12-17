@@ -92,7 +92,7 @@ private fun localizePluginText(text: String): String {
 
 enum class AppPage {
     ONBOARDING, CHAT, FILES, TERMINAL, PLUGINS, PHONE, SETTINGS,
-    MODELS, PROVIDER_EDIT, CHAT_SETTINGS, APPEARANCE, BACKGROUND, ABOUT, HISTORY, WORKBENCH, USAGE,
+    MODELS, PROVIDER_EDIT, CHAT_SETTINGS, APPEARANCE, BACKGROUND, PHONE_POLICY, ABOUT, HISTORY, WORKBENCH, USAGE,
 }
 
 data class UiMessage(
@@ -218,6 +218,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // phone control
     var accessibilityEnabled by mutableStateOf(false); private set
     var phoneBridgeRunning by mutableStateOf(false); private set
+    var allFilesAccess by mutableStateOf(false); private set
     var phoneBusy by mutableStateOf(false); private set
     var phoneDump by mutableStateOf(""); private set
     var phoneNotice by mutableStateOf(""); private set
@@ -620,6 +621,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         store.save(settings)
         phoneNotice = if (enabled) "已启用。点“新对话”或“重启引擎”后，模型会收到手机操控工具。" else "已关闭。点“新对话”或“重启引擎”后，模型不再收到手机操控工具。"
     }
+
+    // ---------- phone files (shared storage access) ----------
+
+    fun setPhoneFiles(enabled: Boolean) {
+        settings = settings.copy(phoneFiles = enabled)
+        store.save(settings)
+        phoneNotice = if (enabled) "已开启手机文件访问。AI 可以在 /sdcard 下读写文件；重启引擎后生效。" else "已关闭手机文件访问。"
+    }
+
+    fun savePhonePolicy(newSettings: AppSettings) {
+        settings = newSettings
+        store.save(newSettings)
+    }
+
+    /** Shared-storage root as seen by the engine (Android exposes /sdcard, or the app's view). */
+    fun phoneStorageRoot(): File = Environment.getExternalStorageDirectory()
 
     // ---------- ADB shell (Shizuku / direct ADB) ----------
 
@@ -1821,7 +1838,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshPhoneState() {
         accessibilityEnabled = ZcodeAccessibilityService.isEnabled
         phoneBridgeRunning = PhoneBridge.isRunning()
+        allFilesAccess = runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
     }
+
+    fun launchableApps(): List<Pair<String, String>> =
+        runCatching { ZcodeAccessibilityService.instance?.launchableApps() ?: emptyList() }.getOrDefault(emptyList())
+
+    fun isAllFilesAccessGranted(): Boolean = allFilesAccess
 
     fun testPhoneControl() {
         if (phoneBusy) return

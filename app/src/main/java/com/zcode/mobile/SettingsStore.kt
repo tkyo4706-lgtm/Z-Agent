@@ -33,6 +33,15 @@ data class AppSettings(
     val accent: String = "blue",
     val uiVersion: Int = 3,
     val keepAlive: Boolean = true,
+    val phoneFiles: Boolean = false,
+    val confirmMode: String = "ask",
+    val denyPackages: List<String> = PhonePolicy.DEFAULT_DENY,
+    val confirmPackages: List<String> = PhonePolicy.DEFAULT_CONFIRM,
+    val alwaysAllowEnabled: Boolean = false,
+    val alwaysAllowPackages: List<String> = emptyList(),
+    val unlockSystemPages: Boolean = false,
+    val unlockSecretFields: Boolean = false,
+    val unlockOwnApp: Boolean = false,
 ) {
     val active: ProviderProfile
         get() = profiles.firstOrNull { it.id == activeId } ?: profiles.first()
@@ -113,6 +122,15 @@ class SettingsStore(context: Context) {
         o.put("accent", s.accent)
         o.put("uiVersion", s.uiVersion)
         o.put("keepAlive", s.keepAlive)
+        o.put("phoneFiles", s.phoneFiles)
+        o.put("confirmMode", s.confirmMode)
+        o.put("denyPackages", JSONArray(s.denyPackages))
+        o.put("confirmPackages", JSONArray(s.confirmPackages))
+        o.put("alwaysAllowEnabled", s.alwaysAllowEnabled)
+        o.put("alwaysAllowPackages", JSONArray(s.alwaysAllowPackages))
+        o.put("unlockSystemPages", s.unlockSystemPages)
+        o.put("unlockSecretFields", s.unlockSecretFields)
+        o.put("unlockOwnApp", s.unlockOwnApp)
         val arr = JSONArray()
         s.profiles.forEach { p ->
             arr.put(JSONObject()
@@ -176,7 +194,26 @@ class SettingsStore(context: Context) {
             accent = o.optString("accent", "blue"),
             uiVersion = o.optInt("uiVersion", 2),
             keepAlive = o.optBoolean("keepAlive", true),
+            phoneFiles = o.optBoolean("phoneFiles", false),
+            confirmMode = o.optString("confirmMode", "ask").let { if (it in setOf("ask", "task", "always")) it else "ask" },
+            denyPackages = stringList(o.optJSONArray("denyPackages"), PhonePolicy.DEFAULT_DENY),
+            confirmPackages = stringList(o.optJSONArray("confirmPackages"), PhonePolicy.DEFAULT_CONFIRM),
+            alwaysAllowEnabled = o.optBoolean("alwaysAllowEnabled", false),
+            alwaysAllowPackages = stringList(o.optJSONArray("alwaysAllowPackages"), emptyList()),
+            unlockSystemPages = o.optBoolean("unlockSystemPages", false),
+            unlockSecretFields = o.optBoolean("unlockSecretFields", false),
+            unlockOwnApp = o.optBoolean("unlockOwnApp", false),
         )
+    }
+
+    private fun stringList(arr: JSONArray?, fallback: List<String>): List<String> {
+        if (arr == null) return fallback
+        val out = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i).trim()
+            if (v.isNotEmpty()) out.add(v)
+        }
+        return out
     }
 
     companion object {

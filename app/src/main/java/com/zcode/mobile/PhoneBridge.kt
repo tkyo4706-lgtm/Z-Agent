@@ -48,6 +48,7 @@ object PhoneBridge {
 
     fun isRunning(): Boolean = server?.isClosed == false
     fun port(): Int = server?.localPort ?: 0
+    fun contextOrNull(): Context? = appContext
 
     @Synchronized
     fun ensureStarted(context: Context): File {
@@ -92,6 +93,11 @@ object PhoneBridge {
                         // File delivery is not phone control: no accessibility or phone-overlay gate.
                         val ctx = appContext ?: throw PhoneToolException("bridge_unavailable", "文件桥接尚未就绪")
                         AgentFileDelivery.execute(ctx, args)
+                    } else if (tool == PhoneFiles.TOOL) {
+                        val ctx = appContext ?: throw PhoneToolException("bridge_unavailable", "手机文件桥接尚未就绪")
+                        // Reading /sdcard is not screen control; the phone-file switch and
+                        // shared-storage grant are checked inside PhoneFiles itself.
+                        PhoneFiles.execute(ctx, args)
                     } else {
                         PhoneTools.execute(tool, args, fromBridge = true)
                     }
@@ -116,7 +122,26 @@ object PhoneBridge {
 }
 
 object PhoneTools {
-    fun execute(tool: String, args: JSONObject, fromBridge: Boolean = false): JSONObject {
+    private fun canonicalTool(raw: String): String {
+        val t = raw.trim()
+        return when (t) {
+            "phone_screen", "screen" -> "screen"
+            "phone_tap", "tap" -> "tap"
+            "phone_swipe", "swipe" -> "swipe"
+            "phone_input_text", "input_text" -> "input_text"
+            "phone_tap_text", "tap_text" -> "tap_text"
+            "phone_press_key", "press_key" -> "press_key"
+            "phone_open_app", "open_app" -> "open_app"
+            "phone_list_apps", "list_apps" -> "list_apps"
+            "phone_current_app", "current_app" -> "current_app"
+            "phone_screenshot", "screenshot" -> "screenshot"
+            "phone_android_shell", "android_shell" -> "phone_android_shell"
+            else -> t
+        }
+    }
+
+    fun execute(rawTool: String, args: JSONObject, fromBridge: Boolean = false): JSONObject {
+        val tool = canonicalTool(rawTool)
         if (fromBridge) {
             if (PhoneControlSession.isStopRequested()) {
                 throw PhoneToolException("stopped", "用户已停止本轮的手机操控。请继续思考和用文字回复，但不要再调用手机工具。")
@@ -124,7 +149,8 @@ object PhoneTools {
             PhoneControlSession.onPhoneToolUsed()
         }
         if (tool == "phone_android_shell") {
-            if (fromBridge && ZcodeAccessibilityService.instance == null) {
+            val svcShell = ZcodeAccessibilityService.instance
+            if (fromBridge && svcShell == null) {
                 throw PhoneToolException(
                     "accessibility_off",
                     "使用 Android Shell 需要开启无障碍服务，以显示“正在操控手机”提示和停止按钮。"
@@ -132,6 +158,22 @@ object PhoneTools {
             }
             val command = args.optString("command")
             if (command.isBlank()) throw PhoneToolException("bad_args", "command 不能为空")
+            if (fromBridge) {
+                if (!PhoneControlSession.isShellTaskApproved()) {
+                    val decision = PhoneControlSession.requestConfirmation(
+                        PhoneConfirmRequest(
+                            appLabel = "Android Shell",
+                            action = "执行命令：${command.take(180)}",
+                            reason = "Android Shell 每次执行前都要确认完整命令；允许本轮后本轮剩下的命令不再询问",
+                            allowTask = true,
+                        )
+                    )
+                    if (decision == "cancel") {
+                        throw PhoneToolException("user_cancelled", "用户取消了这次 Android Shell 命令。不要改写或换通道绕过。")
+                    }
+                    if (decision == "task") PhoneControlSession.approveShellTask()
+                }
+            }
             val timeoutMs = args.optInt("timeoutMs", 15_000)
             val result = runCatching { PhoneAdbShell.execute(command, timeoutMs) }
                 .getOrElse { throw PhoneToolException("adb_shell_failed", it.message ?: "ADB Shell 执行失败") }
@@ -150,6 +192,30 @@ object PhoneTools {
         }
         val svc = ZcodeAccessibilityService.instance
             ?: throw PhoneToolException("accessibility_off", "无障碍服务未开启。请在 Z Agent 手机版 → 手机 → 开启无障碍，然后重试。")
+        if (fromBridge) {
+            val ctx = PhoneBridge.contextOrNull()
+            if (ctx != null) {
+                val settings = SettingsStore(ctx).load()
+                val eval = PhonePolicy.evaluate(ctx, svc, settings, tool, args)
+                if (eval.requireConfirm) {
+                    val decision = PhoneControlSession.requestConfirmation(
+                        PhoneConfirmRequest(
+                            appLabel = PhonePolicy.labelFor(ctx, eval.targetPackage),
+                            action = PhonePolicy.describeAction(tool, args),
+                            reason = eval.reason,
+                            allowTask = eval.allowTask,
+                        )
+                    )
+                    if (decision == "cancel") {
+                        throw PhoneToolException("user_cancelled", "用户取消了这次手机操作。不要改写或换通道绕过。")
+                    }
+                    if (decision == "task") PhoneControlSession.approveTask()
+                }
+                if (eval.targetPackage.isNotBlank() && tool in PhonePolicy.WRITE_TOOLS) {
+                    PhoneControlSession.markPackageSeen(eval.targetPackage)
+                }
+            }
+        }
         fun num(key: String): Float {
             if (!args.has(key)) throw PhoneToolException("bad_args", "缺少参数 $key")
             return args.getDouble(key).toFloat()
@@ -232,6 +298,7 @@ class ZcodeAccessibilityService : AccessibilityService() {
 
     private val overlayHandler = Handler(Looper.getMainLooper())
     private var phoneControlOverlay: View? = null
+    private var phoneConfirmOverlay: View? = null
     private var phoneControlWindowManager: WindowManager? = null
 
     private fun windowManagerForOverlay(): WindowManager {
@@ -320,6 +387,158 @@ class ZcodeAccessibilityService : AccessibilityService() {
         runCatching { wm.addView(bar, params) }.onSuccess {
             phoneControlOverlay = bar
         }
+    }
+
+    // ---------- confirmation card (DSH Go-style) ----------
+
+    fun showPhoneConfirmOverlay(request: PhoneConfirmRequest) {
+        overlayHandler.post { showPhoneConfirmOverlayOnMain(request) }
+    }
+
+    fun hidePhoneConfirmOverlay() {
+        overlayHandler.post { hidePhoneConfirmOverlayOnMain() }
+    }
+
+    private fun showPhoneConfirmOverlayOnMain(request: PhoneConfirmRequest) {
+        hidePhoneConfirmOverlayOnMain()
+        val wm = windowManagerForOverlay()
+        val density = resources.displayMetrics.density
+        fun pd(v: Int): Int = (v * density + 0.5f).toInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pd(18), pd(16), pd(18), pd(14))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = pd(24).toFloat()
+                setColor(AndroidColor.parseColor("#F21A1C24"))
+                setStroke(pd(1), AndroidColor.parseColor("#66FFFFFF"))
+            }
+            elevation = pd(12).toFloat()
+        }
+        val title = TextView(this).apply {
+            text = "需要你确认 · ${request.appLabel}"
+            setTextColor(AndroidColor.parseColor("#FFFFFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        card.addView(title)
+        val action = TextView(this).apply {
+            text = request.action
+            setTextColor(AndroidColor.parseColor("#F5F7FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = 3
+            setPadding(0, pd(8), 0, pd(2))
+        }
+        card.addView(action)
+        val reason = TextView(this).apply {
+            text = request.reason
+            setTextColor(AndroidColor.parseColor("#B9C0D0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 2
+            setPadding(0, 0, 0, pd(12))
+        }
+        card.addView(reason)
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        fun button(label: String, color: Int, result: String) = TextView(this).apply {
+            text = label
+            setTextColor(AndroidColor.parseColor("#FFFFFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(pd(14), pd(8), pd(14), pd(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = pd(18).toFloat()
+                setColor(color)
+            }
+            setOnClickListener {
+                PhoneControlSession.resolveConfirmation(result)
+                hidePhoneConfirmOverlayOnMain()
+            }
+        }
+        buttons.addView(button("取消", AndroidColor.parseColor("#4A4F5C"), "cancel"), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = pd(8) })
+        if (request.allowTask) {
+            buttons.addView(button("本轮允许", AndroidColor.parseColor("#2F7BFF"), "task"), LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = pd(8) })
+        }
+        buttons.addView(button("允许一次", AndroidColor.parseColor("#1E8E5A"), "once"), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        card.addView(buttons)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = pd(140)
+            horizontalMargin = 0.06f
+        }
+        runCatching { wm.addView(card, params) }.onSuccess {
+            phoneConfirmOverlay = card
+        }
+    }
+
+    private fun hidePhoneConfirmOverlayOnMain() {
+        val view = phoneConfirmOverlay ?: return
+        phoneConfirmOverlay = null
+        runCatching { windowManagerForOverlay().removeView(view) }
+    }
+
+    /** Resolve package for an open_app call (package or fuzzy name). */
+    fun resolveTargetPackage(pkg: String, name: String): String {
+        if (pkg.isNotBlank()) {
+            return runCatching { packageManager.getApplicationInfo(pkg, 0) }.let { if (it.isSuccess) pkg else "" }
+        }
+        if (name.isBlank()) return ""
+        val match = launchableApps().firstOrNull { it.second.equals(name, ignoreCase = true) }
+            ?: launchableApps().firstOrNull { it.second.contains(name, ignoreCase = true) }
+        return match?.first ?: ""
+    }
+
+    /** True when the focused editable field hints at a password / verification code. */
+    fun isFocusedPasswordField(): Boolean = onMain {
+        val root = rootInActiveWindow ?: return@onMain false
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        collect(root, nodes)
+        val target = nodes.firstOrNull { it.isEditable && it.isFocused } ?: return@onMain false
+        val hints = StringBuilder()
+        hints.append(target.text?.toString().orEmpty()).append(' ')
+        hints.append(target.contentDescription?.toString().orEmpty()).append(' ')
+        hints.append(target.hintText?.toString().orEmpty())
+        val isPassword = target.isPassword
+        if (isPassword) return@onMain true
+        val s = hints.toString().lowercase()
+        s.contains("密码") || s.contains("password") || s.contains("验证码") || s.contains("verification code") ||
+            s.contains("支付密码") || s.contains("pin")
+    }
+
+    /** Text of the most specific visible node at a screen point. */
+    fun textAtPoint(x: Float, y: Float): String = onMain {
+        if (x < 0f || y < 0f) return@onMain ""
+        val root = rootInActiveWindow ?: return@onMain ""
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        collect(root, nodes)
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        for (n in nodes) {
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (!r.contains(x.toInt(), y.toInt())) continue
+            val text = n.text?.toString().orEmpty() + " " + n.contentDescription?.toString().orEmpty()
+            if (text.isBlank()) continue
+            val area = r.width().toLong() * r.height().toLong()
+            if (area in 1 until bestArea) { best = n; bestArea = area }
+        }
+        best?.let { (it.text?.toString().orEmpty() + " " + it.contentDescription?.toString().orEmpty()).trim() }
+            ?: ""
     }
 
     private fun hidePhoneControlOverlayOnMain() {

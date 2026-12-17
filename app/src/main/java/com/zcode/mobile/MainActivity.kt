@@ -126,6 +126,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -440,6 +441,7 @@ fun ZCodeApp(vm: MainViewModel) {
                     AppPage.TERMINAL -> TerminalPage(vm)
                     AppPage.PLUGINS -> PluginsPage(vm)
                     AppPage.PHONE -> PhonePage(vm)
+                    AppPage.PHONE_POLICY -> PhonePolicyPage(vm)
                     AppPage.SETTINGS -> SettingsPage(vm)
                     AppPage.MODELS -> ModelsPage(vm)
                     AppPage.PROVIDER_EDIT -> ProviderEditPage(vm)
@@ -606,7 +608,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.24", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.25", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1657,7 +1659,7 @@ private fun shareConversationMarkdown(context: Context, vm: MainViewModel) {
     val sb = StringBuilder()
     sb.append("# ").append(title).append("\n\n")
     sb.append("- 模型：").append(vm.settings.active.name).append(" · ").append(vm.settings.model).append("\n")
-    sb.append("- 版本：Z Agent 0.9.24\n")
+    sb.append("- 版本：Z Agent 0.9.25\n")
     for (m in vm.messages) {
         if (m.role == "system") continue
         val label = if (m.role == "user") "用户" else "Z Agent"
@@ -1723,7 +1725,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.24 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.25 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -2214,6 +2216,61 @@ private fun PhonePage(vm: MainViewModel) {
     }
     PageScaffold("手机操控与助手", vm) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
+            SectionCard("手机访问权限") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("访问手机文件", fontSize = 14.sp, color = p.text)
+                        Text(
+                            if (vm.settings.phoneFiles && vm.isAllFilesAccessGranted()) "已开启：AI 可以在 /sdcard 读取和写入文件"
+                            else if (vm.settings.phoneFiles) "已在 App 中开启，但系统“所有文件访问权限”还没授予"
+                            else "未开启（AI 只能访问 App 工作区）",
+                            fontSize = 11.sp, color = if (vm.settings.phoneFiles && vm.isAllFilesAccessGranted()) p.good else p.warn,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { vm.setPhoneFiles(!vm.settings.phoneFiles) },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, p.border),
+                    ) { Text(if (vm.settings.phoneFiles) "关闭" else "开启", fontSize = 12.sp, color = p.text) }
+                }
+                if (vm.settings.phoneFiles) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:${context.packageName}"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        }) { Text(if (vm.isAllFilesAccessGranted()) "查看所有文件权限" else "授予所有文件访问权限", fontSize = 11.sp) }
+                        TextButton(onClick = { vm.restartEngine() }) { Text("重启引擎生效", fontSize = 11.sp) }
+                    }
+                }
+                Text(
+                    "开启后引擎里会多出 /sdcard 路径，AI 可以用文件工具和 Bash 直接读写下载、相册、文档等共享存储；关闭或未授权时只能访问 App 私有工作区。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                )
+            }
+            SectionCard("操控限制") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("手机操控限制", fontSize = 14.sp, color = p.text)
+                        Text(
+                            "确认方式：${PhonePolicy.modeLabel(vm.settings.confirmMode)} · 不碰 ${vm.settings.denyPackages.size} 个 · 每步确认 ${vm.settings.confirmPackages.size} 个",
+                            fontSize = 11.sp, color = p.muted,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { vm.go(AppPage.PHONE_POLICY) },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, p.border),
+                    ) { Text("设置", fontSize = 12.sp, color = p.text) }
+                }
+                Text(
+                    "支付、银行、券商类 App 默认“不碰”，微信默认“每一步都确认”；系统设置、支付密码、验证码默认交还给你。可以设置确认方式、应用名单和解除限制。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                )
+            }
             SectionCard("默认助手 · 替换 Bixby / 小爱同学") {
                 Text(
                     "把 Z Agent 设为系统默认数字助理后，三星长按侧键、其他机型长按电源键或语音唤起助手时，会弹出“圈选问”聊天浮层：冻结当前屏幕、可圈画并直接问当前模型。",
@@ -2318,7 +2375,7 @@ private fun PhonePage(vm: MainViewModel) {
                     }
                 }
                 Text(
-                    "工具：phone_screen · phone_tap · phone_swipe · phone_input_text · phone_tap_text · phone_press_key · phone_open_app · phone_list_apps · phone_current_app · phone_screenshot · phone_android_shell",
+                    "工具：phone_screen · phone_tap · phone_swipe · phone_input_text · phone_tap_text · phone_press_key · phone_open_app · phone_list_apps · phone_current_app · phone_screenshot · phone_android_shell · phone_file",
                     fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                 )
                 Text(
@@ -2906,6 +2963,239 @@ private fun contextPercentText(contextTokens: Long, contextWindow: Int): String 
     } else "—"
 
 @Composable
+private fun PhonePolicyPage(vm: MainViewModel) {
+    val p = LocalZPalette.current
+    val context = LocalContext.current
+    var addPackage by remember { mutableStateOf("") }
+    var addRule by remember { mutableStateOf("deny") }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var showUnlockConfirm by remember { mutableStateOf<String?>(null) }
+    var selectedAppLabel by remember { mutableStateOf("") }
+    val allApps = remember { vm.launchableApps() }
+
+    fun update(newSettings: AppSettings) { vm.savePhonePolicy(newSettings) }
+
+    fun setRule(pkg: String, rule: String) {
+        val s = vm.settings
+        val deny = s.denyPackages.toMutableList()
+        val confirm = s.confirmPackages.toMutableList()
+        deny.remove(pkg); confirm.remove(pkg)
+        when (rule) {
+            "deny" -> deny.add(pkg)
+            "confirm" -> confirm.add(pkg)
+        }
+        update(s.copy(denyPackages = deny, confirmPackages = confirm))
+    }
+
+    if (showAddDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            title = { Text("添加应用规则", fontSize = 16.sp) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = addPackage,
+                        onValueChange = { addPackage = it.trim() },
+                        label = { Text("包名（如 com.tencent.mm）", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("deny" to "不碰", "confirm" to "每一步都确认", "normal" to "照常").forEach { (key, label) ->
+                            if (addRule == key) {
+                                Button(onClick = { addRule = key }, shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(label, fontSize = 11.sp) }
+                            } else {
+                                OutlinedButton(onClick = { addRule = key }, shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, p.border)) { Text(label, fontSize = 11.sp, color = p.text) }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("常用应用：", fontSize = 11.sp, color = p.muted)
+                    Column(Modifier.padding(top = 4.dp)) {
+                        allApps.take(12).forEach { (pkg, label) ->
+                            TextButton(onClick = { addPackage = pkg; selectedAppLabel = label }, contentPadding = PaddingValues(0.dp)) {
+                                Text("$label · $pkg", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (addPackage.isNotBlank()) {
+                        setRule(addPackage, addRule)
+                        addPackage = ""
+                        showAddDialog = false
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showAddDialog = false }) { Text("取消") } },
+        )
+    }
+
+    val unlockToShow = showUnlockConfirm
+    if (unlockToShow != null) {
+        val (title, desc, key) = when (unlockToShow) {
+            "systemPages" -> Triple("解除限制：系统设置", "开启后 AI 可以操作系统设置页、权限页、安装器、安全中心和通知栏。AI 可能被网页、消息或文件中的内容误导，由此造成的损失由你自行承担。不建议长期开启。", "systemPages")
+            "secretFields" -> Triple("解除限制：密码和验证码", "开启后 AI 可以在输入框里填写密码、验证码和支付密码。操作记录只显示 ••••。请在信任当前对话内容时再开启，用完请关闭。", "secretFields")
+            else -> Triple("解除限制：Z Agent 自身", "开启后 AI 可以在 Z Agent 自己的界面里点按和输入，可能误改设置或删除对话。请在需要时临时开启，用完关闭。", "ownApp")
+        }
+        AlertDialog(
+            onDismissRequest = { showUnlockConfirm = null },
+            title = { Text(title, fontSize = 16.sp) },
+            text = { Text(desc, fontSize = 12.sp, color = p.muted, lineHeight = 18.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val s = vm.settings
+                    val new = when (key) {
+                        "systemPages" -> s.copy(unlockSystemPages = true)
+                        "secretFields" -> s.copy(unlockSecretFields = true)
+                        else -> s.copy(unlockOwnApp = true)
+                    }
+                    update(new)
+                    showUnlockConfirm = null
+                }) { Text("我了解风险，开启", color = p.err) }
+            },
+            dismissButton = { TextButton(onClick = { showUnlockConfirm = null }) { Text("取消") } },
+        )
+    }
+
+    PageScaffold("手机操控限制", vm) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
+            SectionCard("确认方式") {
+                Text(
+                    "决定 AI 操作手机前是否先向你确认。系统设置、密码和验证码、Z Agent 自身和“不碰”应用始终受保护，除非在下方“解除限制”。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+                )
+                listOf(
+                    "ask" to "每次都询问（推荐）",
+                    "task" to "本任务免确认：本轮只问一次",
+                    "always" to "始终免确认（不推荐）",
+                ).forEach { (key, label) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                        RadioButton(
+                            selected = vm.settings.confirmMode == key,
+                            onClick = { update(vm.settings.copy(confirmMode = key)) },
+                        )
+                        Text(label, fontSize = 13.sp, color = p.text, modifier = Modifier.weight(1f))
+                    }
+                }
+                Text(
+                    "确认卡固定三档：允许一次 / 本轮允许 / 取消；30 秒不选按取消处理。Android Shell 命令每一条都要确认，始终免确认不适用。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                )
+            }
+            SectionCard("应用名单") {
+                Text(
+                    "不碰：AI 不能读也不能操作这个应用；每一步都确认：读屏可以，但每个写操作都要问；照常：按确认方式处理。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+                )
+                val allPkgs = (vm.settings.denyPackages + vm.settings.confirmPackages).distinct()
+                if (allPkgs.isEmpty()) {
+                    Text("还没有应用规则。", fontSize = 12.sp, color = p.muted, modifier = Modifier.padding(vertical = 8.dp))
+                } else {
+                    allPkgs.forEach { pkg ->
+                        val rule = PhonePolicy.ruleFor(vm.settings, pkg)
+                        val label = PhonePolicy.labelFor(context, pkg)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(label, fontSize = 13.sp, color = p.text)
+                                Text(pkg, fontSize = 10.sp, color = p.muted)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("deny" to "不碰", "confirm" to "每步确认", "normal" to "照常").forEach { (key, lab) ->
+                                    if (rule == key) {
+                                        Button(onClick = { setRule(pkg, key) }, shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(lab, fontSize = 10.sp) }
+                                    } else {
+                                        OutlinedButton(onClick = { setRule(pkg, key) }, shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            border = BorderStroke(1.dp, p.border)) { Text(lab, fontSize = 10.sp, color = p.text) }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = p.border)
+                    }
+                }
+                TextButton(onClick = { showAddDialog = true }) { Text("添加应用", fontSize = 12.sp) }
+            }
+            SectionCard("始终允许") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("始终允许这些应用", fontSize = 13.sp, color = p.text)
+                        Text("开启后 AI 可不再询问就把内容发到名单里的应用和打开它们；系统设置、密码、支付框和不碰应用仍会拦。", fontSize = 10.sp, color = p.muted)
+                    }
+                    Switch(checked = vm.settings.alwaysAllowEnabled, onCheckedChange = { enabled ->
+                        update(vm.settings.copy(alwaysAllowEnabled = enabled))
+                    })
+                }
+                if (vm.settings.alwaysAllowEnabled) {
+                    if (vm.settings.alwaysAllowPackages.isEmpty()) {
+                        Text("还没有加入应用。", fontSize = 11.sp, color = p.muted, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    vm.settings.alwaysAllowPackages.forEach { pkg ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(PhonePolicy.labelFor(context, pkg), fontSize = 12.sp, color = p.text, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                update(vm.settings.copy(alwaysAllowPackages = vm.settings.alwaysAllowPackages - pkg))
+                            }) { Text("移除", fontSize = 11.sp) }
+                        }
+                    }
+                    TextButton(onClick = { showAddDialog = true }) { Text("从应用名单选择", fontSize = 11.sp) }
+                }
+                Text(
+                    "开启后 AI 不再询问即可把内容发给名单内的应用，发出后无法撤回。",
+                    fontSize = 10.sp, color = p.warn, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+                )
+            }
+            SectionCard("解除限制") {
+                Text("三项默认关闭。开启后 AI 可以在无人确认时执行对应操作；请只在需要时临时开启，用完关闭。", fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 8.dp, bottom = 6.dp))
+                listOf(
+                    "systemPages" to ("系统设置" to "允许操作系统设置、权限页、安装器、安全中心和通知栏"),
+                    "secretFields" to ("密码和验证码" to "允许填写密码、验证码和支付密码"),
+                    "ownApp" to ("Z Agent 自身" to "允许在 Z Agent 自己的界面点按和输入"),
+                ).forEach { (key, value) ->
+                    val current = when (key) {
+                        "systemPages" -> vm.settings.unlockSystemPages
+                        "secretFields" -> vm.settings.unlockSecretFields
+                        else -> vm.settings.unlockOwnApp
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(value.first, fontSize = 13.sp, color = p.text)
+                            Text(value.second, fontSize = 10.sp, color = p.muted)
+                        }
+                        Switch(checked = current, onCheckedChange = { on ->
+                            if (on) showUnlockConfirm = key
+                            else {
+                                val s = vm.settings
+                                update(when (key) {
+                                    "systemPages" -> s.copy(unlockSystemPages = false)
+                                    "secretFields" -> s.copy(unlockSecretFields = false)
+                                    else -> s.copy(unlockOwnApp = false)
+                                })
+                            }
+                        })
+                    }
+                }
+                if (vm.settings.unlockSystemPages || vm.settings.unlockSecretFields || vm.settings.unlockOwnApp) {
+                    Text("已解除部分限制", fontSize = 11.sp, color = p.err, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp))
+                }
+            }
+            Text(
+                "提示：银行、支付类 App 在“应用名单”里调整；Android Shell 每次执行都单独确认，不受始终允许和本任务免确认影响。",
+                fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(12.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun BackgroundPage(vm: MainViewModel) {
     val p = LocalZPalette.current
     val context = LocalContext.current
@@ -3048,7 +3338,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.24 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.25 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)
