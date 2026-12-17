@@ -185,15 +185,33 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && SettingsStore(this).load().keepAlive) {
+            EngineKeepAliveService.start(this)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (routeAssistToOverlay(intent)) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+        }
         enableEdgeToEdge()
         setContent {
             val vm: MainViewModel = viewModel()
             ZCodeTheme(vm.settings.themeMode, vm.settings.accent) {
                 ZCodeApp(vm)
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (SettingsStore(this).load().keepAlive) {
+            EngineKeepAliveService.start(this)
         }
     }
 
@@ -427,6 +445,7 @@ fun ZCodeApp(vm: MainViewModel) {
                     AppPage.PROVIDER_EDIT -> ProviderEditPage(vm)
                     AppPage.CHAT_SETTINGS -> ChatSettingsPage(vm)
                     AppPage.APPEARANCE -> AppearancePage(vm)
+                    AppPage.BACKGROUND -> BackgroundPage(vm)
                     AppPage.ABOUT -> AboutPage(vm)
                     AppPage.HISTORY -> HistoryPage(vm)
                     AppPage.WORKBENCH -> WorkbenchPage(vm)
@@ -587,7 +606,7 @@ private fun DrawerContent(vm: MainViewModel, onClose: () -> Unit, onNavigate: (A
         ) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
             Spacer(Modifier.width(6.dp))
-            Text("Z Agent 0.9.23", fontSize = 10.sp, color = p.muted)
+            Text("Z Agent 0.9.24", fontSize = 10.sp, color = p.muted)
             Spacer(Modifier.weight(1f))
             Text("本地引擎", fontSize = 10.sp, color = p.muted)
         }
@@ -1638,7 +1657,7 @@ private fun shareConversationMarkdown(context: Context, vm: MainViewModel) {
     val sb = StringBuilder()
     sb.append("# ").append(title).append("\n\n")
     sb.append("- 模型：").append(vm.settings.active.name).append(" · ").append(vm.settings.model).append("\n")
-    sb.append("- 版本：Z Agent 0.9.23\n")
+    sb.append("- 版本：Z Agent 0.9.24\n")
     for (m in vm.messages) {
         if (m.role == "system") continue
         val label = if (m.role == "user") "用户" else "Z Agent"
@@ -1704,7 +1723,7 @@ private fun SettingsPage(vm: MainViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Z Agent", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = p.text)
-                        Text("版本 0.9.23 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
+                        Text("版本 0.9.24 · 本地 Z Code 引擎", fontSize = 11.sp, color = p.muted)
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (vm.engineReady) p.good else p.warn))
                             Spacer(Modifier.width(6.dp))
@@ -1737,6 +1756,8 @@ private fun SettingsPage(vm: MainViewModel) {
             }
             SectionCard("手机与扩展") {
                 SettingsRow(Icons.Rounded.PhoneAndroid, "手机操控与助手", if (vm.settings.phoneControl) "默认助手、无障碍、截图" else "手机操控工具已关闭") { vm.go(AppPage.PHONE) }
+                HorizontalDivider(color = p.border)
+                SettingsRow(Icons.Rounded.Bolt, "后台保活", if (vm.settings.keepAlive) "已开启 · 前台服务与通知" else "已关闭") { vm.go(AppPage.BACKGROUND) }
                 HorizontalDivider(color = p.border)
                 SettingsRow(Icons.Rounded.Extension, "插件市场", "已安装 ${vm.installedPlugins.size} 个插件") { vm.go(AppPage.PLUGINS) }
             }
@@ -2885,6 +2906,133 @@ private fun contextPercentText(contextTokens: Long, contextWindow: Int): String 
     } else "—"
 
 @Composable
+private fun BackgroundPage(vm: MainViewModel) {
+    val p = LocalZPalette.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var notificationsEnabled by remember { mutableStateOf((context.getSystemService(android.app.NotificationManager::class.java))?.areNotificationsEnabled() == true) }
+    var batteryIgnored by remember { mutableStateOf((context.getSystemService(android.os.PowerManager::class.java))?.isIgnoringBatteryOptimizations(context.packageName) == true) }
+    var serviceRunning by remember { mutableStateOf(EngineKeepAliveService.running) }
+
+    fun refreshStatus() {
+        notificationsEnabled = (context.getSystemService(android.app.NotificationManager::class.java))?.areNotificationsEnabled() == true
+        batteryIgnored = (context.getSystemService(android.os.PowerManager::class.java))?.isIgnoringBatteryOptimizations(context.packageName) == true
+        serviceRunning = EngineKeepAliveService.running
+    }
+
+    fun openNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+
+    fun requestBatteryExemption() {
+        val request = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            android.net.Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(request) }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshStatus()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) { refreshStatus() }
+
+    PageScaffold("后台保活", vm) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
+            SectionCard("内置后台保活") {
+                ToggleRow(
+                    "后台保活",
+                    "常驻前台服务，退出应用后仍可快速长按唤起圈选问",
+                    vm.settings.keepAlive,
+                ) { enabled ->
+                    vm.setKeepAlive(enabled)
+                    refreshStatus()
+                }
+                HorizontalDivider(color = p.border)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (serviceRunning) p.good else p.warn))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (serviceRunning) "保活服务运行中" else "保活服务未运行",
+                        fontSize = 13.sp, color = p.text, modifier = Modifier.weight(1f),
+                    )
+                    if (vm.settings.keepAlive && !serviceRunning) {
+                        TextButton(onClick = {
+                            EngineKeepAliveService.start(context)
+                            serviceRunning = true
+                        }) { Text("立即启动", fontSize = 12.sp) }
+                    }
+                }
+                Text(
+                    "进程被系统杀掉时，圈选问的长按唤起会变慢或失效。常驻通知会降低后台上限，但不代表系统永远不会回收应用。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            SectionCard("系统权限") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (notificationsEnabled) p.good else p.warn))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (notificationsEnabled) "通知已允许" else "通知被阻止，保活服务无法显示常驻通知",
+                        fontSize = 13.sp, color = p.text, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { openNotificationSettings() }) {
+                        Text(if (notificationsEnabled) "通知设置" else "允许通知", fontSize = 12.sp)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (batteryIgnored) p.good else p.warn))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (batteryIgnored) "已忽略电池优化" else "电池优化未忽略，后台可能被限制",
+                        fontSize = 13.sp, color = p.text, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { requestBatteryExemption() }) {
+                        Text(if (batteryIgnored) "电池设置" else "允许后台", fontSize = 12.sp)
+                    }
+                }
+                Text(
+                    "如果允许通知的开关是灰色的：到「应用信息」右上角选择「允许受限设置」，再回来打开。只开启前台保活还不够，系统省电模式仍可能限制后台。",
+                    fontSize = 10.sp, color = p.muted, modifier = Modifier.padding(top = 6.dp, bottom = 8.dp),
+                )
+            }
+            SectionCard("保活做了什么") {
+                Text(
+                    "1. 常驻前台服务：降低系统回收应用的几率。\n" +
+                    "2. 常驻通知：可随时点回 Z Agent，也方便知道保活是否运行。\n" +
+                    "3. CPU 唤醒锁：只在模型正在回复时持有，回复结束立即释放。\n" +
+                    "4. 开机恢复：如果系统允许，开机后自动恢复保活。",
+                    fontSize = 11.sp, color = p.muted,
+                    lineHeight = 18.sp, modifier = Modifier.padding(vertical = 10.dp),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
 private fun AboutPage(vm: MainViewModel) {
     val p = LocalZPalette.current
     var diagnostics by remember { mutableStateOf("") }
@@ -2900,7 +3048,7 @@ private fun AboutPage(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(10.dp))
                     Text("Z Agent", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = p.text)
-                    Text("版本 0.9.23 · Android 原生界面", fontSize = 11.sp, color = p.muted)
+                    Text("版本 0.9.24 · Android 原生界面", fontSize = 11.sp, color = p.muted)
                 }
             }
             val biliShape = RoundedCornerShape(22.dp)

@@ -32,6 +32,7 @@ data class AppSettings(
     val themeMode: String = "dark",
     val accent: String = "blue",
     val uiVersion: Int = 3,
+    val keepAlive: Boolean = true,
 ) {
     val active: ProviderProfile
         get() = profiles.firstOrNull { it.id == activeId } ?: profiles.first()
@@ -111,6 +112,7 @@ class SettingsStore(context: Context) {
         o.put("themeMode", s.themeMode)
         o.put("accent", s.accent)
         o.put("uiVersion", s.uiVersion)
+        o.put("keepAlive", s.keepAlive)
         val arr = JSONArray()
         s.profiles.forEach { p ->
             arr.put(JSONObject()
@@ -173,6 +175,7 @@ class SettingsStore(context: Context) {
             themeMode = o.optString("themeMode", "dark").let { if (it == "light") "light" else "dark" },
             accent = o.optString("accent", "blue"),
             uiVersion = o.optInt("uiVersion", 2),
+            keepAlive = o.optBoolean("keepAlive", true),
         )
     }
 

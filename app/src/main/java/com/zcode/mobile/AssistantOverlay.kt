@@ -121,6 +121,9 @@ class AssistantActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (SettingsStore(applicationContext).load().keepAlive) {
+            EngineKeepAliveService.start(this)
+        }
         window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
         lifecycleScope.launch {
             val snap = withContext(Dispatchers.IO) { captureUnderlyingScreen() }
@@ -163,6 +166,19 @@ class AssistantActivity : ComponentActivity() {
         } ?: return OverlaySnapshot(null, "", "截图解码失败。")
         val text = runCatching { svc.underlyingScreenText(packageName) }.getOrDefault("")
         return OverlaySnapshot(decoded, text, null)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            ZCodeVoiceSession.rearmCurrent()
+            finishAndRemoveTask()
+        }
+    }
+
+    override fun onDestroy() {
+        ZCodeVoiceSession.rearmCurrent()
+        super.onDestroy()
     }
 
     private fun hideSystemBars() {
@@ -328,10 +344,6 @@ private fun OverlayAssistantScreen(snapshot: OverlaySnapshot, settings: AppSetti
             strokes.forEach { drawStroke(it) }
             drawStroke(activeStroke)
         }
-        }
-
-        Box(Modifier.align(Alignment.TopStart).padding(top = 26.dp, start = 10.dp)) {
-            OverlayRoundButton(Icons.Rounded.Close, "关闭", onClose)
         }
 
         if (strokes.isNotEmpty() && !asking) {

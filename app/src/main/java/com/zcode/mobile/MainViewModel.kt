@@ -92,7 +92,7 @@ private fun localizePluginText(text: String): String {
 
 enum class AppPage {
     ONBOARDING, CHAT, FILES, TERMINAL, PLUGINS, PHONE, SETTINGS,
-    MODELS, PROVIDER_EDIT, CHAT_SETTINGS, APPEARANCE, ABOUT, HISTORY, WORKBENCH, USAGE,
+    MODELS, PROVIDER_EDIT, CHAT_SETTINGS, APPEARANCE, BACKGROUND, ABOUT, HISTORY, WORKBENCH, USAGE,
 }
 
 data class UiMessage(
@@ -274,6 +274,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        if (settings.keepAlive) EngineKeepAliveService.start(app)
         AgentFileDeliverySession.install { file ->
             val aid = currentAssistantId
             if (aid != null) {
@@ -536,8 +537,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             "=== 之前的对话 ===\n" + lines.joinToString("\n") + "\n=== 之前对话结束 ===\n\n用户的新消息：\n" + question
     }
 
+    fun setKeepAlive(enabled: Boolean) {
+        if (settings.keepAlive == enabled) return
+        settings = settings.copy(keepAlive = enabled)
+        store.save(settings)
+        if (enabled) EngineKeepAliveService.start(getApplication())
+        else EngineKeepAliveService.stop(getApplication())
+    }
+
     fun startEngine() {
         if (starting) return
+        if (settings.keepAlive) EngineKeepAliveService.start(getApplication())
         val s = settings
         if (s.active.apiKey.isBlank() || s.model.isBlank() || s.baseUrl.isBlank()) {
             engineStatus = "请先配置模型与 API Key"
@@ -1292,6 +1302,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun updateRunning(value: Boolean) {
         if (running == value) return
         running = value
+        EngineKeepAliveService.setTurnRunning(getApplication(), value)
         PhoneControlSession.onTurnRunningChanged(value)
     }
 
@@ -2189,6 +2200,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tts = null
         syncActiveConversation()
         runCatching { conversationStore.save(snapshotConversations()) }
+        EngineKeepAliveService.setTurnRunning(getApplication(), false)
         engine.stop()
         super.onCleared()
     }

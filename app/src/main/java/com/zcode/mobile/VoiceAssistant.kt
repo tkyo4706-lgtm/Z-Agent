@@ -22,8 +22,14 @@ class ZCodeVoiceSessionService : VoiceInteractionSessionService() {
 class ZCodeVoiceSession(context: Context) : VoiceInteractionSession(context) {
     private var launched = false
 
+    init {
+        currentSession = this
+    }
+
     override fun onPrepareShow(args: Bundle?, showFlags: Int) {
         super.onPrepareShow(args, showFlags)
+        // A session can be reused after the overlay was closed by a back gesture.
+        launched = false
         setUiEnabled(false)
     }
 
@@ -39,6 +45,26 @@ class ZCodeVoiceSession(context: Context) : VoiceInteractionSession(context) {
         runCatching { startAssistantActivity(intent, Bundle()) }
             .onFailure { runCatching { context.startActivity(intent) } }
         hide()
+    }
+
+    override fun onHide() {
+        super.onHide()
+        launched = false
+    }
+
+    override fun onDestroy() {
+        if (currentSession === this) currentSession = null
+        super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        private var currentSession: ZCodeVoiceSession? = null
+
+        /** Called when the circle overlay actually leaves the screen. */
+        fun rearmCurrent() {
+            currentSession?.let { it.launched = false }
+        }
     }
 }
 
